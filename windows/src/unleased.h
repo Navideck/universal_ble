@@ -50,20 +50,30 @@ public:
   Unleased &operator=(const Unleased &) = delete;
 
   bool await_ready() {
+    const bool ready = inner_.await_ready();
     lease_.Release();
-    return inner_.await_ready();
+    return ready;
   }
   template <typename Handle> decltype(auto) await_suspend(Handle handle) {
-    return inner_.await_suspend(handle);
+    try {
+      return inner_.await_suspend(handle);
+    } catch (...) {
+      Reacquire();
+      throw;
+    }
   }
   decltype(auto) await_resume() {
-    if (!lease_.Acquire()) {
-      throw PluginGone{};
-    }
+    Reacquire();
     return inner_.await_resume();
   }
 
 private:
+  void Reacquire() {
+    if (!lease_.Acquire()) {
+      throw PluginGone{};
+    }
+  }
+
   ScopedLease &lease_;
   Awaitable &&awaitable_;
   Inner inner_;

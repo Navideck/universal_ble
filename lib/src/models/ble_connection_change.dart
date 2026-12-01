@@ -50,12 +50,16 @@ class BleConnectionChange {
   /// diagnostics. `null` where [errorCode] is `null`.
   final int? nativeErrorCode;
 
+  /// Whether this link went down while an explicit connect is still in progress.
+  final bool connectPending;
+
   const BleConnectionChange({
     required this.deviceId,
     required this.isConnected,
     this.error,
     this.errorCode,
     this.nativeErrorCode,
+    this.connectPending = false,
   });
 
   @override

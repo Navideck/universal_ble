@@ -15,6 +15,11 @@ target_include_directories(scan_result_merge_test PRIVATE ../src)
 
 add_test(NAME scan_result_merge_test COMMAND scan_result_merge_test)
 
+add_executable(connection_event_policy_test connection_event_policy_test.cpp)
+target_compile_features(connection_event_policy_test PRIVATE cxx_std_20)
+target_include_directories(connection_event_policy_test PRIVATE ../src)
+add_test(NAME connection_event_policy_test COMMAND connection_event_policy_test)
+
 # Drives the platform-agnostic filter core from the shared Dart/Android/C++
 # conformance fixture.
 add_executable(scan_filter_matcher_test

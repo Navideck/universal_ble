@@ -39,6 +39,8 @@ name-prefix-mismatch|||ATC||OtherDevice||||0
 name-prefix-is-case-sensitive|||atc||ATC_DD7A81||||0
 manufacturer-match||||76|ATC|||76|1
 manufacturer-mismatch||||76|ATC|||117|0
+manufacturer-carried-forward||||76|Other|0000180d-0000-1000-8000-00805f9b34fb||76|1
+remembered-device-name|||Remembered||Remembered Sensor||||1
 manufacturer-multiple-any||||76;117|ATC|||117|1
 or-mixed||0000181a-0000-1000-8000-00805f9b34fb|ATC||Other||0000181a-0000-1000-8000-00805f9b34fb||1
 empty-advertisement||0000181a-0000-1000-8000-00805f9b34fb|||||||0

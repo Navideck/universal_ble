@@ -247,7 +247,23 @@ abstract class UniversalBlePlatform {
     String? error,
     UniversalBleErrorCode? errorCode,
     int? nativeErrorCode,
-  ]) {
+  ]) =>
+      _updateConnection(
+          deviceId, isConnected, error, errorCode, nativeErrorCode);
+
+  /// Reports a link loss while an explicit connection request is still pending.
+  void updateConnectionWhileConnecting(String deviceId) =>
+      _updateConnection(deviceId, false, null, null, null,
+          connectPending: true);
+
+  void _updateConnection(
+    String deviceId,
+    bool isConnected,
+    String? error,
+    UniversalBleErrorCode? errorCode,
+    int? nativeErrorCode, {
+    bool connectPending = false,
+  }) {
     deviceId = _deviceId(deviceId).canonical;
     final update = BleConnectionChange(
       deviceId: deviceId,
@@ -255,13 +271,8 @@ abstract class UniversalBlePlatform {
       error: error,
       errorCode: errorCode,
       nativeErrorCode: nativeErrorCode,
+      connectPending: connectPending,
     );
-    bleConnectionChangeStreamController.add(update);
-
-    try {
-      onConnectionChange?.call(update);
-    } catch (_) {}
-
     if (!isConnected) {
       // Clear per-device state (all keyed by the canonical id).
       CacheHandler.instance.resetDeviceCache(deviceId);
@@ -270,6 +281,11 @@ abstract class UniversalBlePlatform {
       // _lastPairStateMap.
       _lastConnectionParametersMap.remove(deviceId);
     }
+
+    bleConnectionChangeStreamController.add(update);
+    try {
+      onConnectionChange?.call(update);
+    } catch (_) {}
   }
 
   void updateCharacteristicValue(

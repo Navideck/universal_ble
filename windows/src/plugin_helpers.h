@@ -134,20 +134,52 @@ struct CharacteristicLookup {
   }
 };
 
-// The first match in handle order wins when a UUID occurs more than once.
+// GATT operations call this between WinRT requests. Use an HRESULT exception
+// so it can also cross an IAsyncAction boundary.
+struct ConnectionClosed : hresult_error {
+  ConnectionClosed()
+      : hresult_error(HRESULT_FROM_WIN32(ERROR_DEVICE_NOT_CONNECTED),
+                      L"Device Disconnected") {}
+};
+
+inline void ThrowIfLinkChanged(const LiveConnection &live) {
+  if (!live.IsCurrent())
+    throw ConnectionClosed{};
+}
+
+template <typename Attribute>
+std::vector<Attribute> ByDescendingGattHandle(
+    const IVectorView<Attribute> &attributes) {
+  std::vector<Attribute> ordered;
+  ordered.reserve(attributes.Size());
+  for (const auto &attribute : attributes)
+    ordered.push_back(attribute);
+  std::sort(ordered.begin(), ordered.end(),
+            [](const auto &left, const auto &right) {
+              return left.AttributeHandle() > right.AttributeHandle();
+            });
+  return ordered;
+}
+
+// Search each matching service instance. Discovery uses the same handle
+// order when more than one instance exposes the same characteristic UUID.
 // Windows answers Cached with an empty result when it has not cached the
 // device's database, for example when autoConnect brought the link up, so a
 // miss is checked once more against the device.
 inline IAsyncAction
-LookupCharacteristicAsync(BluetoothLEDevice device, std::string service_uuid,
+LookupCharacteristicAsync(LiveConnection live, std::string service_uuid,
                           std::string characteristic_uuid,
-                          std::shared_ptr<CharacteristicLookup> out) {
+                          std::shared_ptr<CharacteristicLookup> out,
+                          bool cached_only = false) {
   const auto service_guid = uuid_to_guid(service_uuid);
   const auto characteristic_guid = uuid_to_guid(characteristic_uuid);
   for (const auto mode :
        {BluetoothCacheMode::Cached, BluetoothCacheMode::Uncached}) {
+    if (cached_only && mode == BluetoothCacheMode::Uncached)
+      break;
+    ThrowIfLinkChanged(live);
     const auto services =
-        co_await device.GetGattServicesForUuidAsync(service_guid, mode);
+        co_await live.device.GetGattServicesForUuidAsync(service_guid, mode);
     if (services.Status() != GattCommunicationStatus::Success) {
       out->error = create_flutter_error_from_gatt_result(
           services.Status(), services.ProtocolError());
@@ -158,23 +190,38 @@ LookupCharacteristicAsync(BluetoothLEDevice device, std::string service_uuid,
           UniversalBleErrorCode::kServiceNotFound, "Service not found");
       continue;
     }
-    const auto characteristics =
-        co_await services.Services().GetAt(0).GetCharacteristicsForUuidAsync(
+    std::optional<FlutterError> access_error;
+    for (const auto &service : ByDescendingGattHandle(services.Services())) {
+      ThrowIfLinkChanged(live);
+      GattCharacteristicsResult found{nullptr};
+      try {
+        found = co_await service.GetCharacteristicsForUuidAsync(
             characteristic_guid, mode);
-    if (characteristics.Status() != GattCommunicationStatus::Success) {
-      out->error = create_flutter_error_from_gatt_result(
-          characteristics.Status(), characteristics.ProtocolError());
+      } catch (const hresult_error &) {
+        if (!access_error)
+          access_error = CurrentExceptionAsFlutterError();
+        continue;
+      }
+      if (found.Status() != GattCommunicationStatus::Success) {
+        if (!access_error) {
+          access_error = create_flutter_error_from_gatt_result(
+              found.Status(), found.ProtocolError());
+        }
+        continue;
+      }
+      const auto characteristics = ByDescendingGattHandle(found.Characteristics());
+      if (!characteristics.empty()) {
+        out->error.reset();
+        out->characteristic = characteristics.front();
+        co_return;
+      }
+    }
+    if (access_error) {
+      out->error = std::move(access_error);
       co_return;
     }
-    if (characteristics.Characteristics().Size() == 0) {
-      out->error = create_flutter_error(
-          UniversalBleErrorCode::kCharacteristicNotFound,
-          "Characteristic not found");
-      continue;
-    }
-    out->error.reset();
-    out->characteristic = characteristics.Characteristics().GetAt(0);
-    co_return;
+    out->error = create_flutter_error(
+        UniversalBleErrorCode::kCharacteristicNotFound, "Characteristic not found");
   }
 }
 
@@ -196,9 +243,9 @@ void ThrowIfFailed(const char *context, const std::string &target,
 // `connection`: a closed connection reports the disconnect, which is what
 // made the operation fail. Call only from inside a catch block.
 inline FlutterError
-GattFailure(const std::shared_ptr<Connection> &connection,
+GattFailure(const LiveConnection &live,
             const char *activity) {
-  if (connection && connection->closed.load()) {
+  if (live.connection && !live.IsCurrent()) {
     return create_flutter_error(
         UniversalBleErrorCode::kDeviceDisconnected,
         std::string("Device disconnected during ") + activity);
@@ -215,10 +262,6 @@ FirstDescriptorOrThrow(const GattDescriptorsResult &found,
   }
   return found.Descriptors().GetAt(0);
 }
-
-// Thrown when a connection is found closed after an await. GattFailure turns
-// it into the disconnect error.
-struct ConnectionClosed {};
 
 // A failed connection attempt. A permanent one is not retried by autoConnect.
 struct ConnectFailure {

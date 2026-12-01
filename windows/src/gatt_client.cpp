@@ -4,6 +4,7 @@
 
 #include "plugin_helpers.h"
 #include "gatt_discovery_policy.h"
+#include <unordered_set>
 
 namespace universal_ble {
 
@@ -68,15 +69,16 @@ fire_and_forget UniversalBlePlugin::ReadValueAsync(
     co_return;
   const auto target = device_id + " " + service + " " + characteristic;
   UniversalBleLogger::LogDebugWithTimestamp("READ -> " + target);
-  std::shared_ptr<Connection> connection;
+  LiveConnection live;
   try {
+    live = RequireConnected(device_id);
     co_await Unleased(plugin, winrt::resume_background());
-    const auto live = RequireLive(device_id);
-    connection = live.connection;
+    RequireLiveLink(live);
     const auto lookup = std::make_shared<CharacteristicLookup>();
     co_await Unleased(plugin,
-                      LookupCharacteristicAsync(live.device, service,
+                      LookupCharacteristicAsync(live, service,
                                                 characteristic, lookup));
+    ThrowIfLinkChanged(live);
     const auto gatt_characteristic = lookup->Take();
     if ((gatt_characteristic.CharacteristicProperties() &
          GattCharacteristicProperties::Read) ==
@@ -85,16 +87,16 @@ fire_and_forget UniversalBlePlugin::ReadValueAsync(
           UniversalBleErrorCode::kCharacteristicDoesNotSupportRead,
           "Characteristic does not support read");
     }
+    ThrowIfLinkChanged(live);
     const auto read = co_await Unleased(
         plugin,
         gatt_characteristic.ReadValueAsync(BluetoothCacheMode::Uncached));
-    if (connection->closed.load())
-      throw ConnectionClosed{};
+    ThrowIfLinkChanged(live);
     ThrowIfFailed("ReadValue", target, read);
     safe_reply("ReadValue", result, to_bytevc(read.Value()));
   } catch (const PluginGone &) {
   } catch (...) {
-    safe_reply("ReadValue", result, GattFailure(connection, "read"));
+    safe_reply("ReadValue", result, GattFailure(live, "read"));
   }
 }
 
@@ -109,15 +111,16 @@ fire_and_forget UniversalBlePlugin::WriteValueAsync(
   UniversalBleLogger::LogDebugWithTimestamp(
       "WRITE -> " + target + " len=" + std::to_string(value.size()) +
       " property=" + std::to_string(static_cast<int>(ble_output_property)));
-  std::shared_ptr<Connection> connection;
+  LiveConnection live;
   try {
+    live = RequireConnected(device_id);
     co_await Unleased(plugin, winrt::resume_background());
-    const auto live = RequireLive(device_id);
-    connection = live.connection;
+    RequireLiveLink(live);
     const auto lookup = std::make_shared<CharacteristicLookup>();
     co_await Unleased(plugin,
-                      LookupCharacteristicAsync(live.device, service,
+                      LookupCharacteristicAsync(live, service,
                                                 characteristic, lookup));
+    ThrowIfLinkChanged(live);
     const auto gatt_characteristic = lookup->Take();
     const auto properties = gatt_characteristic.CharacteristicProperties();
     const bool without_response =
@@ -136,18 +139,18 @@ fire_and_forget UniversalBlePlugin::WriteValueAsync(
           UniversalBleErrorCode::kCharacteristicDoesNotSupportWrite,
           "Characteristic does not support Write");
     }
+    ThrowIfLinkChanged(live);
     const auto write = co_await Unleased(
         plugin, gatt_characteristic.WriteValueWithResultAsync(
                     from_bytevc(value),
                     without_response ? GattWriteOption::WriteWithoutResponse
                                      : GattWriteOption::WriteWithResponse));
-    if (connection->closed.load())
-      throw ConnectionClosed{};
+    ThrowIfLinkChanged(live);
     ThrowIfFailed("WriteValue", target, write);
     safe_reply("WriteValue", result, std::nullopt);
   } catch (const PluginGone &) {
   } catch (...) {
-    safe_reply("WriteValue", result, GattFailure(connection, "write"));
+    safe_reply("WriteValue", result, GattFailure(live, "write"));
   }
 }
 
@@ -161,30 +164,31 @@ fire_and_forget UniversalBlePlugin::ReadDescriptorValueAsync(
   const auto target =
       device_id + " " + service + " " + characteristic + " " + descriptor;
   UniversalBleLogger::LogDebugWithTimestamp("READ_DESCRIPTOR -> " + target);
-  std::shared_ptr<Connection> connection;
+  LiveConnection live;
   try {
+    live = RequireConnected(device_id);
     co_await Unleased(plugin, winrt::resume_background());
-    const auto live = RequireLive(device_id);
-    connection = live.connection;
+    RequireLiveLink(live);
     const auto lookup = std::make_shared<CharacteristicLookup>();
     co_await Unleased(plugin,
-                      LookupCharacteristicAsync(live.device, service,
+                      LookupCharacteristicAsync(live, service,
                                                 characteristic, lookup));
+    ThrowIfLinkChanged(live);
     const auto found = co_await Unleased(
         plugin, lookup->Take().GetDescriptorsForUuidAsync(
                     uuid_to_guid(descriptor), BluetoothCacheMode::Uncached));
+    ThrowIfLinkChanged(live);
     ThrowIfFailed("ReadDescriptorValue", target, found);
     const auto read = co_await Unleased(
         plugin, FirstDescriptorOrThrow(found, descriptor)
                     .ReadValueAsync(BluetoothCacheMode::Uncached));
-    if (connection->closed.load())
-      throw ConnectionClosed{};
+    ThrowIfLinkChanged(live);
     ThrowIfFailed("ReadDescriptorValue", target, read);
     safe_reply("ReadDescriptorValue", result, to_bytevc(read.Value()));
   } catch (const PluginGone &) {
   } catch (...) {
     safe_reply("ReadDescriptorValue", result,
-               GattFailure(connection, "descriptor read"));
+               GattFailure(live, "descriptor read"));
   }
 }
 
@@ -199,30 +203,31 @@ fire_and_forget UniversalBlePlugin::WriteDescriptorValueAsync(
       device_id + " " + service + " " + characteristic + " " + descriptor;
   UniversalBleLogger::LogDebugWithTimestamp(
       "WRITE_DESCRIPTOR -> " + target + " len=" + std::to_string(value.size()));
-  std::shared_ptr<Connection> connection;
+  LiveConnection live;
   try {
+    live = RequireConnected(device_id);
     co_await Unleased(plugin, winrt::resume_background());
-    const auto live = RequireLive(device_id);
-    connection = live.connection;
+    RequireLiveLink(live);
     const auto lookup = std::make_shared<CharacteristicLookup>();
     co_await Unleased(plugin,
-                      LookupCharacteristicAsync(live.device, service,
+                      LookupCharacteristicAsync(live, service,
                                                 characteristic, lookup));
+    ThrowIfLinkChanged(live);
     const auto found = co_await Unleased(
         plugin, lookup->Take().GetDescriptorsForUuidAsync(
                     uuid_to_guid(descriptor), BluetoothCacheMode::Uncached));
+    ThrowIfLinkChanged(live);
     ThrowIfFailed("WriteDescriptorValue", target, found);
     const auto write = co_await Unleased(
         plugin, FirstDescriptorOrThrow(found, descriptor)
                     .WriteValueWithResultAsync(from_bytevc(value)));
-    if (connection->closed.load())
-      throw ConnectionClosed{};
+    ThrowIfLinkChanged(live);
     ThrowIfFailed("WriteDescriptorValue", target, write);
     safe_reply("WriteDescriptorValue", result, std::nullopt);
   } catch (const PluginGone &) {
   } catch (...) {
     safe_reply("WriteDescriptorValue", result,
-               GattFailure(connection, "descriptor write"));
+               GattFailure(live, "descriptor write"));
   }
 }
 
@@ -233,20 +238,7 @@ void UniversalBlePlugin::RequestMtu(
       "REQUEST_MTU -> " + device_id +
       " expected=" + std::to_string(expected_mtu));
   try {
-    // Read under one lock with the connected check: a link loss in between
-    // would leave the record's objects empty.
-    GattSession session{nullptr};
-    {
-      std::lock_guard<std::mutex> lock(connections_mutex_);
-      const auto it = connections_.find(str_to_mac_address(device_id));
-      if (it != connections_.end() && it->second->connected) {
-        session = it->second->objects.session;
-      }
-    }
-    if (!session) {
-      throw create_flutter_error(UniversalBleErrorCode::kDeviceNotFound,
-                                 "Unknown deviceId: " + device_id);
-    }
+    const auto session = RequireLive(device_id).session;
     // Windows negotiates the MTU itself; this reports the current value.
     result(static_cast<int64_t>(session.MaxPduSize()));
   } catch (...) {
@@ -256,10 +248,10 @@ void UniversalBlePlugin::RequestMtu(
 
 // After a service change, each subscription's characteristic is looked up
 // again and its handler moved to the new object; Microsoft specifies Cached
-// here, as Windows refreshes its cache while processing the change. A
-// subscription whose characteristic is gone is dropped. A subscription with
-// a CCCD write in flight is skipped; the write refreshes again when it is
-// done (see SetNotifiableAsync).
+// here, as Windows refreshes its cache while processing the change.
+// A cached lookup can miss while Windows updates its database. Keep the
+// existing handler on a miss. An overlapping CCCD write schedules a fresh
+// lookup when it finishes.
 fire_and_forget UniversalBlePlugin::RefreshSubscriptionsAsync(
     std::weak_ptr<Connection> weak_connection) {
   ScopedLease plugin(callback_operations_);
@@ -270,59 +262,58 @@ fire_and_forget UniversalBlePlugin::RefreshSubscriptionsAsync(
     const auto connection = weak_connection.lock();
     if (!connection)
       co_return;
-    std::vector<SubscriptionKey> keys;
-    BluetoothLEDevice device{nullptr};
+    std::vector<std::pair<SubscriptionKey, uint64_t>> subscriptions;
+    LiveConnection live;
+    uint64_t services_changes;
     {
       std::lock_guard<std::mutex> lock(connections_mutex_);
-      if (connection->closed.load())
+      if (!connection->connected || connection->closed.load())
         co_return;
-      device = connection->objects.device;
-      for (const auto &[key, subscription] :
-           connection->objects.subscriptions) {
-        if (subscription.token.has_value())
-          keys.push_back(key);
+      live = {connection, connection->objects.device,
+              connection->objects.session, connection->link_generation.load()};
+      services_changes = connection->services_changes;
+      for (const auto &[key, subscription] : connection->objects.subscriptions) {
+        if (subscription.NeedsRefresh(services_changes) &&
+            subscription.operation == 0)
+          subscriptions.emplace_back(key, subscription.handler_id);
       }
     }
-    for (const auto &key : keys) {
+    for (const auto &[key, handler_id] : subscriptions) {
       const auto lookup = std::make_shared<CharacteristicLookup>();
-      co_await Unleased(plugin, LookupCharacteristicAsync(device, key.first,
-                                                          key.second, lookup));
-      std::optional<event_token> added;
-      if (!lookup->error.has_value()) {
-        added = RegisterValueChangedHandler(connection, key.first, key.second,
-                                            lookup->characteristic);
+      co_await Unleased(plugin, LookupCharacteristicAsync(
+                                    live, key.first, key.second, lookup,
+                                    /*cached_only=*/true));
+      if (lookup->error.has_value()) {
+        UniversalBleLogger::LogWarning(
+            "Could not refresh subscription to " + key.second + ": " +
+            lookup->error->message());
+        continue;
       }
-      // The handler and object that are no longer needed.
-      GattCharacteristic stale{nullptr};
-      std::optional<event_token> stale_token;
+
+      uint64_t replacement_id;
       {
         std::lock_guard<std::mutex> lock(connections_mutex_);
-        auto &subscriptions = connection->objects.subscriptions;
-        const auto it = subscriptions.find(key);
-        const bool live = !connection->closed.load() &&
-                          it != subscriptions.end() &&
-                          it->second.operation == 0 &&
-                          it->second.token.has_value();
-        if (!live) {
-          stale = lookup->characteristic;
-          stale_token = added;
-        } else if (!added.has_value()) {
-          UniversalBleLogger::LogWarning(
-              "Dropping the subscription to " + key.second +
-              " after a service change: " + lookup->error->message());
-          stale = it->second.characteristic;
-          stale_token = it->second.token;
-          subscriptions.erase(it);
-        } else {
-          stale = std::exchange(it->second.characteristic,
-                                lookup->characteristic);
-          stale_token = std::exchange(it->second.token, added);
+        replacement_id = ++connection->next_operation;
+      }
+      auto stale = lookup->characteristic;
+      auto stale_token = RegisterValueChangedHandler(
+          connection, key.first, key.second, stale, replacement_id);
+      {
+        std::lock_guard<std::mutex> lock(connections_mutex_);
+        auto &current = connection->objects.subscriptions;
+        const auto it = current.find(key);
+        if (live.IsCurrent() &&
+            connection->services_changes == services_changes &&
+            it != current.end() && it->second.operation == 0 &&
+            it->second.handler_id == handler_id) {
+          std::swap(stale, it->second.characteristic);
+          stale_token = std::exchange(it->second.token, stale_token).value();
+          it->second.handler_id = replacement_id;
+          it->second.handler_services_revision = services_changes;
         }
       }
-      if (stale && stale_token.has_value()) {
-        Attempt("RefreshSubscriptions remove handler",
-                [&] { stale.ValueChanged(stale_token.value()); });
-      }
+      Attempt("RefreshSubscriptions remove handler",
+              [&] { stale.ValueChanged(stale_token); });
     }
   } catch (const PluginGone &) {
   } catch (...) {
@@ -345,27 +336,45 @@ fire_and_forget UniversalBlePlugin::DiscoverServicesAsync(
   ScopedLease plugin(callback_operations_);
   if (!plugin.Acquire())
     co_return;
-  std::shared_ptr<Connection> connection;
+  LiveConnection live;
   try {
+    live = RequireConnected(device_id);
     co_await Unleased(plugin, winrt::resume_background());
-    const auto connected = RequireConnected(device_id);
-    connection = connected.connection;
+    RequireLiveLink(live);
+    auto cache_mode = BluetoothCacheMode::Uncached;
     for (int pass = 0;; ++pass) {
+      uint64_t services_changes;
+      {
+        std::lock_guard<std::mutex> lock(connections_mutex_);
+        services_changes = live.connection->services_changes;
+      }
       const auto discovery = std::make_shared<ServiceDiscovery>();
       co_await Unleased(plugin, DiscoverServicesOnceAsync(
-                                    connected.device, with_descriptors,
-                                    discovery));
-      if (connection->closed.load())
-        throw ConnectionClosed{};
-      if (!discovery->error.has_value()) {
+                                    live, with_descriptors, cache_mode, discovery));
+      RequireLiveLink(live);
+      bool services_changed;
+      {
+        std::lock_guard<std::mutex> lock(connections_mutex_);
+        ThrowIfLinkChanged(live);
+        services_changed = live.connection->services_changes != services_changes;
+      }
+      if (!services_changed && !discovery->error.has_value()) {
         safe_reply("DiscoverServices", result, std::move(discovery->services));
         co_return;
       }
-      if (!discovery->stale || pass >= kStaleRetries)
+      if (services_changed) {
+        if (pass >= kStaleRetries) {
+          throw create_flutter_error(
+              UniversalBleErrorCode::kFailed,
+              "GATT services kept changing during discovery");
+        }
+        // Windows refreshes its cache when it processes GattServicesChanged.
+        cache_mode = BluetoothCacheMode::Cached;
+      } else if (!discovery->stale || pass >= kStaleRetries) {
         throw discovery->error.value();
+      }
       UniversalBleLogger::LogInfo(
-          "DiscoverServices: a service failed during a service change; "
-          "discovering again");
+          "DiscoverServices: retrying after a GATT database change");
       co_await Unleased(plugin,
                         winrt::resume_after(
                             std::chrono::milliseconds(250 * (pass + 1))));
@@ -373,7 +382,7 @@ fire_and_forget UniversalBlePlugin::DiscoverServicesAsync(
   } catch (const PluginGone &) {
   } catch (...) {
     safe_reply("DiscoverServices", result,
-               GattFailure(connection, "discovery"));
+               GattFailure(live, "discovery"));
   }
 }
 
@@ -382,20 +391,27 @@ fire_and_forget UniversalBlePlugin::DiscoverServicesAsync(
 // If Windows denies access to HID over GATT, which it reserves for itself,
 // the service is skipped.
 IAsyncAction UniversalBlePlugin::DiscoverServicesOnceAsync(
-    BluetoothLEDevice device, bool with_descriptors,
-    std::shared_ptr<ServiceDiscovery> out) {
+    LiveConnection live, bool with_descriptors, BluetoothCacheMode cache_mode,
+    std::shared_ptr<ServiceDiscovery> out, GattDeviceServicesResult services) {
   try {
-    // Discovery reads the device, as discovering services means, so it
-    // also brings Windows' cache up to date for the lookups that follow.
-    const auto services =
-        co_await device.GetGattServicesAsync(BluetoothCacheMode::Uncached);
+    // The initial pass brings Windows' cache up to date. A retry in response
+    // to GattServicesChanged reads the cache that Windows just refreshed.
+    ThrowIfLinkChanged(live);
+    const bool validate_only = services != nullptr;
+    if (!services)
+      services = co_await live.device.GetGattServicesAsync(cache_mode);
     ThrowIfFailed("DiscoverServices", "services", services);
-    for (const auto &service : services.Services()) {
+    struct DiscoveredService {
+      flutter::EncodableList characteristics;
+      std::unordered_set<std::string> seen;
+    };
+    std::map<std::string, DiscoveredService> discovered;
+    for (const auto &service : ByDescendingGattHandle(services.Services())) {
       const auto service_uuid = guid_to_uuid(service.Uuid());
       GattCharacteristicsResult characteristics{nullptr};
+      ThrowIfLinkChanged(live);
       try {
-        characteristics = co_await service.GetCharacteristicsAsync(
-            BluetoothCacheMode::Uncached);
+        characteristics = co_await service.GetCharacteristicsAsync(cache_mode);
       } catch (const hresult_error &err) {
         if (err.code() != E_ACCESSDENIED ||
             service.Uuid() != GattServiceUuids::HumanInterfaceDevice())
@@ -408,33 +424,49 @@ IAsyncAction UniversalBlePlugin::DiscoverServicesOnceAsync(
         continue;
       }
       ThrowIfFailed("DiscoverServices", service_uuid, characteristics);
-      flutter::EncodableList universal_characteristics;
-      for (const auto &characteristic : characteristics.Characteristics()) {
+      if (validate_only)
+        continue;
+      auto &entry = discovered[service_uuid];
+      for (const auto &characteristic :
+           ByDescendingGattHandle(characteristics.Characteristics())) {
+        const auto characteristic_uuid = guid_to_uuid(characteristic.Uuid());
+        if (!entry.seen.insert(characteristic_uuid).second)
+          continue;
         auto descriptors = flutter::EncodableList();
         if (with_descriptors) {
-          const auto found = co_await characteristic.GetDescriptorsAsync(
-              BluetoothCacheMode::Cached);
-          if (found.Status() == GattCommunicationStatus::Success) {
-            for (const auto &descriptor : found.Descriptors()) {
-              descriptors.push_back(flutter::CustomEncodableValue(
-                  UniversalBleDescriptor(guid_to_uuid(descriptor.Uuid()))));
+          ThrowIfLinkChanged(live);
+          try {
+            const auto found = co_await characteristic.GetDescriptorsAsync(
+                BluetoothCacheMode::Cached);
+            if (found.Status() == GattCommunicationStatus::Success) {
+              for (const auto &descriptor : found.Descriptors()) {
+                descriptors.push_back(flutter::CustomEncodableValue(
+                    UniversalBleDescriptor(guid_to_uuid(descriptor.Uuid()))));
+              }
+            } else {
+              UniversalBleLogger::LogError(
+                  "DiscoverServices: descriptor query for " + characteristic_uuid +
+                  " failed with status " +
+                  std::to_string(static_cast<int>(found.Status())));
             }
-          } else {
-            UniversalBleLogger::LogError(
-                "DiscoverServices: descriptor query for " +
-                guid_to_uuid(characteristic.Uuid()) + " failed with status " +
-                std::to_string(static_cast<int>(found.Status())));
+          } catch (const hresult_error &) {
+            // A descriptor failure does not hide an otherwise readable
+            // characteristic. The caller still checks link and database state.
+            descriptors.clear();
+            LogCurrentException("DiscoverServices descriptor query");
           }
         }
-        universal_characteristics.push_back(
+        entry.characteristics.push_back(
             flutter::CustomEncodableValue(UniversalBleCharacteristic(
-                guid_to_uuid(characteristic.Uuid()),
+                characteristic_uuid,
                 properties_to_flutter_encodable(
                     characteristic.CharacteristicProperties()),
                 descriptors)));
       }
-      auto universal_service = UniversalBleService(service_uuid);
-      universal_service.set_characteristics(universal_characteristics);
+    }
+    for (const auto &[uuid, entry] : discovered) {
+      auto universal_service = UniversalBleService(uuid);
+      universal_service.set_characteristics(entry.characteristics);
       out->services.push_back(flutter::CustomEncodableValue(universal_service));
     }
   } catch (const hresult_error &err) {
@@ -462,10 +494,12 @@ fire_and_forget UniversalBlePlugin::SetNotifiableAsync(
     co_return;
   const auto target = device_id + " " + service + " " + characteristic;
   const SubscriptionKey key{service, characteristic};
-  std::shared_ptr<Connection> connection;
+  LiveConnection live;
+  const auto &connection = live.connection;
   GattCharacteristic gatt_characteristic{nullptr};
   std::optional<event_token> provisional_token;
   uint64_t operation = 0;
+  uint64_t services_changes = 0;
   // Undoes a started operation: removes a handler installed for it, and
   // forgets a subscription that has no handler.
   const auto roll_back = [&]() noexcept {
@@ -476,30 +510,41 @@ fire_and_forget UniversalBlePlugin::SetNotifiableAsync(
     }
     if (operation == 0)
       return;
+    bool refresh = false;
     Attempt("SET_NOTIFY roll back", [&] {
       std::lock_guard<std::mutex> lock(connections_mutex_);
       auto &subscriptions = connection->objects.subscriptions;
       const auto it = subscriptions.find(key);
       if (it != subscriptions.end() && it->second.operation == operation) {
         it->second.operation = 0;
-        if (!it->second.token.has_value())
+        if (!it->second.token.has_value()) {
           subscriptions.erase(it);
+        } else {
+          refresh = it->second.NeedsRefresh(connection->services_changes);
+        }
       }
     });
     operation = 0;
+    if (refresh)
+      RefreshSubscriptionsAsync(connection);
   };
 
   try {
+    live = RequireConnected(device_id);
     co_await Unleased(plugin, winrt::resume_background());
+    RequireLiveLink(live);
     UniversalBleLogger::LogDebugWithTimestamp(
         "SET_NOTIFY -> " + target +
         " input=" + std::to_string(static_cast<int>(ble_input_property)));
-    const auto live = RequireLive(device_id);
-    connection = live.connection;
+    {
+      std::lock_guard<std::mutex> lock(connections_mutex_);
+      services_changes = connection->services_changes;
+    }
     const auto lookup = std::make_shared<CharacteristicLookup>();
     co_await Unleased(plugin,
-                      LookupCharacteristicAsync(live.device, service,
+                      LookupCharacteristicAsync(live, service,
                                                 characteristic, lookup));
+    ThrowIfLinkChanged(live);
     gatt_characteristic = lookup->Take();
 
     const auto properties = gatt_characteristic.CharacteristicProperties();
@@ -529,11 +574,9 @@ fire_and_forget UniversalBlePlugin::SetNotifiableAsync(
         GattClientCharacteristicConfigurationDescriptorValue::None;
 
     bool subscribed = false;
-    uint64_t services_changes = 0;
     {
       std::lock_guard<std::mutex> lock(connections_mutex_);
-      if (connection->closed.load())
-        throw ConnectionClosed{};
+      ThrowIfLinkChanged(live);
       auto &subscription = connection->objects.subscriptions[key];
       if (subscription.operation != 0) {
         throw create_flutter_error(
@@ -544,20 +587,21 @@ fire_and_forget UniversalBlePlugin::SetNotifiableAsync(
       operation = ++connection->next_operation;
       subscription.operation = operation;
       subscribed = subscription.token.has_value();
-      services_changes = connection->services_changes;
+      if (enabling && !subscribed)
+        subscription.handler_id = operation;
     }
     if (enabling && !subscribed) {
       provisional_token = RegisterValueChangedHandler(
-          connection, service, characteristic, gatt_characteristic);
+          connection, service, characteristic, gatt_characteristic, operation);
     }
 
+    ThrowIfLinkChanged(live);
     const auto write = co_await Unleased(
         plugin,
         gatt_characteristic
             .WriteClientCharacteristicConfigurationDescriptorWithResultAsync(
                 descriptor_value));
-    if (connection->closed.load())
-      throw ConnectionClosed{};
+    ThrowIfLinkChanged(live);
     ThrowIfFailed("SetNotifiable", target, write);
 
     GattCharacteristic unsubscribed{nullptr};
@@ -567,7 +611,7 @@ fire_and_forget UniversalBlePlugin::SetNotifiableAsync(
       std::lock_guard<std::mutex> lock(connections_mutex_);
       auto &subscriptions = connection->objects.subscriptions;
       const auto it = subscriptions.find(key);
-      if (connection->closed.load() || it == subscriptions.end() ||
+      if (!live.IsCurrent() || it == subscriptions.end() ||
           it->second.operation != operation) {
         // Dropped with the link meanwhile.
         throw create_flutter_error(
@@ -583,9 +627,10 @@ fire_and_forget UniversalBlePlugin::SetNotifiableAsync(
         if (provisional_token.has_value()) {
           it->second.characteristic = gatt_characteristic;
           it->second.token = std::exchange(provisional_token, std::nullopt);
+          it->second.handler_services_revision = services_changes;
         }
         it->second.operation = 0;
-        services_changed = connection->services_changes != services_changes;
+        services_changed = it->second.NeedsRefresh(connection->services_changes);
       }
       operation = 0;
     }
@@ -603,7 +648,7 @@ fire_and_forget UniversalBlePlugin::SetNotifiableAsync(
     operation = 0;
     roll_back();
   } catch (...) {
-    auto error = GattFailure(connection, "subscription");
+    auto error = GattFailure(live, "subscription");
     UniversalBleLogger::LogError("SET_NOTIFY failed: " + error.message() +
                                  " <- " + target);
     roll_back();
@@ -614,14 +659,14 @@ fire_and_forget UniversalBlePlugin::SetNotifiableAsync(
 event_token UniversalBlePlugin::RegisterValueChangedHandler(
     const std::shared_ptr<Connection> &connection,
     const std::string &service_id, const std::string &characteristic_id,
-    const GattCharacteristic &characteristic) {
+    const GattCharacteristic &characteristic, const uint64_t handler_id) {
   return characteristic.ValueChanged(Guarded(
       [this, weak_connection = std::weak_ptr(connection),
        device_id = mac_address_to_str(connection->address), service_id,
-       characteristic_id](const GattCharacteristic &,
-                          const GattValueChangedEventArgs &args) {
+       characteristic_id, handler_id](const GattCharacteristic &,
+                                       const GattValueChangedEventArgs &args) {
         GattCharacteristicValueChanged(weak_connection, device_id, service_id,
-                                       characteristic_id, args);
+                                       characteristic_id, handler_id, args);
       }));
 }
 
@@ -629,7 +674,7 @@ void UniversalBlePlugin::GattCharacteristicValueChanged(
     const std::weak_ptr<Connection> &weak_connection,
     const std::string &device_id, const std::string &service_id,
     const std::string &characteristic_id,
-    const GattValueChangedEventArgs &args) {
+    const uint64_t handler_id, const GattValueChangedEventArgs &args) {
   try {
     const auto connection = weak_connection.lock();
     if (!connection || connection->closed.load()) {
@@ -644,12 +689,20 @@ void UniversalBlePlugin::GattCharacteristicValueChanged(
         " len=" + std::to_string(bytes.size()));
 
     const auto timestamp = GetCurrentTimestampMillis();
-    PostCentralReport([weak_connection, device_id, service_id,
-                       characteristic_id, bytes,
+    PostCentralReport([this, weak_connection, device_id, service_id,
+                       characteristic_id, handler_id, bytes,
                        timestamp](UniversalBleCallbackChannel *channel) {
       const auto current = weak_connection.lock();
-      if (!current || current->closed.load()) {
+      if (!current)
         return;
+      {
+        std::lock_guard<std::mutex> lock(connections_mutex_);
+        const auto &subscriptions = current->objects.subscriptions;
+        const auto it = subscriptions.find({service_id, characteristic_id});
+        if (!current->connected || it == subscriptions.end() ||
+            it->second.handler_id != handler_id) {
+          return;
+        }
       }
       channel->OnValueChanged(device_id, characteristic_id, &service_id, bytes,
                               &timestamp, SuccessCallback, ErrorCallback);

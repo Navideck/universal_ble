@@ -1747,12 +1747,15 @@ class UniversalBleCallbackChannel {
   // mapped on the native side from `CBError.Code` (Apple) or the GATT
   // `status` (Android). [nativeErrorCode] is that raw platform value.
   // Both are `null` when there is no error or the platform has no code.
+  // [connectPending] marks a link loss while an explicit connect is still
+  // in progress.
   void OnConnectionChanged(
     const std::string& device_id,
     bool connected,
     const std::string* error,
     const UniversalBleErrorCode* error_code,
     const int64_t* native_error_code,
+    const bool* connect_pending,
     std::function<void(void)>&& on_success,
     std::function<void(const FlutterError&)>&& on_error);
   void OnConnectionParametersUpdated(

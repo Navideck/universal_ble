@@ -1,4 +1,6 @@
-#include "async_operation_tracker.h"
+#include "unleased.h"
+
+#include <stdexcept>
 
 #include <chrono>
 #include <iostream>
@@ -22,6 +24,18 @@ bool Check(bool condition, const char *expression, int line) {
       return 1;                                        \
     }                                                  \
   } while (false)
+
+struct ThrowingAwaiter {
+  AsyncOperationTracker *close_on_suspend = nullptr;
+
+  bool await_ready() const { return false; }
+  void await_suspend(int) const {
+    if (close_on_suspend)
+      close_on_suspend->Close();
+    throw std::runtime_error("scheduling failed");
+  }
+  void await_resume() const {}
+};
 
 int main() {
   {
@@ -67,6 +81,27 @@ int main() {
     owner.reset();
     CHECK(!lease.Acquire());
     CHECK(!lease.Held());
+  }
+
+  for (const bool shutting_down : {false, true}) {
+    AsyncOperationTracker tracker;
+    universal_ble::ScopedLease lease(tracker);
+    CHECK(lease.Acquire());
+    ThrowingAwaiter inner{shutting_down ? &tracker : nullptr};
+    universal_ble::Unleased awaiter(lease, std::move(inner));
+    CHECK(!awaiter.await_ready());
+    CHECK(tracker.IsIdle());
+    try {
+      awaiter.await_suspend(0);
+      CHECK(false);
+    } catch (const universal_ble::PluginGone &) {
+      CHECK(shutting_down);
+      CHECK(!lease.Held());
+    } catch (const std::runtime_error &) {
+      CHECK(!shutting_down);
+      CHECK(lease.Held());
+      CHECK(!tracker.IsIdle());
+    }
   }
 
   return 0;

@@ -114,7 +114,22 @@ void main() {
         final events = <bool>[];
         final subscription = peripheral.connections.listen(events.add);
         addTearDown(subscription.cancel);
+        await peripheral.command(
+          _Command.pauseAdvertising,
+          _uint16(_away.inMilliseconds),
+        );
         await peripheral.requestDisconnect(_dropDelay);
+        await _waitUntil(() async => events.contains(false));
+        await expectLater(
+          peripheral.read(HilUuid.read),
+          throwsA(
+            isA<UniversalBleException>().having(
+              (error) => error.code,
+              'code',
+              UniversalBleErrorCode.deviceDisconnected,
+            ),
+          ),
+        );
         await _waitUntil(() async => events.length >= 2,
             timeout: const Duration(seconds: 30));
 

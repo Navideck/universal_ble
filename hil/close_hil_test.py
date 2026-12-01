@@ -86,9 +86,11 @@ def run_once(ready_file):
         if not user32.PostMessageW(window, 0x0010, 0, 0):
             raise ctypes.WinError(ctypes.get_last_error())
         try:
-            process.wait(timeout=30)
+            exit_code = process.wait(timeout=30)
         except subprocess.TimeoutExpired:
             return "HUNG"
+        if exit_code != 0:
+            return f"BAD_EXIT:{exit_code}"
         return f"{time.monotonic() - closed:.2f}s"
     finally:
         if process.poll() is None:

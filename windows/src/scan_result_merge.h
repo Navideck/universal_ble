@@ -5,25 +5,34 @@
 
 namespace universal_ble {
 
-// Determines whether the scan result is connectable. On Windows, a scan
-// response always reports IsConnectable == false; it inherits connectability
-// if the device was already seen advertising connectably.
-//
-// An advertisement whose connectability could not be read carries no value
-// (see BluetoothLeWatcherReceived), and unknown stays unknown: the caller keeps
-// the field null instead of inventing a state, so `connectableOnly` does not
-// drop devices the host cannot classify. A scan response for a device already
-// heard connectable still resolves to connectable, because that answer comes
-// from the cache rather than from the packet.
-inline std::optional<bool> DeriveConnectableState(
-    const std::optional<bool> is_connectable, const bool is_scan_response,
-    const bool address_heard_connectable) {
-  if (is_connectable.value_or(false) ||
-      (is_scan_response && address_heard_connectable)) {
-    return true;
-  }
-  return is_connectable;
+// A sparse packet leaves the last manufacturer data from its source intact.
+template <typename List>
+bool UpdateScanManufacturerData(List &known, const List *incoming) {
+  if (!incoming || incoming->empty())
+    return false;
+  known = *incoming;
+  return true;
 }
+
+// A scan response carries no independent connectability information. Keep
+// the last advertisement's answer, including false and unknown.
+class ScanConnectability {
+public:
+  std::optional<bool> Observe(std::optional<bool> connectable,
+                              bool is_scan_response) {
+    if (!is_scan_response) {
+      advertisement_connectable_ = connectable;
+      has_advertisement_ = true;
+    }
+    return is_scan_response && has_advertisement_
+               ? advertisement_connectable_
+               : connectable;
+  }
+
+private:
+  std::optional<bool> advertisement_connectable_;
+  bool has_advertisement_ = false;
+};
 
 // Where a device is in waiting for its first scan response during one scan.
 enum class ScanResponseWait {

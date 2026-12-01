@@ -1072,7 +1072,7 @@ class UniversalBle {
 
     connectionSubscription = _platform
         .bleConnectionChangeStreamController.stream
-        .where((e) => e.deviceId == target)
+        .where((e) => e.deviceId == target && !e.connectPending)
         .listen(
       (e) {
         cancelSubscription();

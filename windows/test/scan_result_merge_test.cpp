@@ -5,8 +5,9 @@
 #include "scan_result_merge.h"
 
 #include <iostream>
+#include <vector>
 
-using universal_ble::DeriveConnectableState;
+using universal_ble::ScanConnectability;
 using universal_ble::NextScanResponseWait;
 using universal_ble::ScanResponseWait;
 
@@ -31,54 +32,30 @@ bool Check(bool condition, const char *expression, int line) {
   } while (false)
 
 int main() {
-  // Connectability derivation:
-  // Connectable advertisements report connectable.
-  CHECK(DeriveConnectableState(/*is_connectable=*/true,
-                               /*is_scan_response=*/false,
-                               /*address_heard_connectable=*/false) == true);
+  // Sparse advertisements and scan responses retain their own payload.
+  std::vector<uint8_t> known_manufacturer_data{0x11};
+  const std::vector<uint8_t> empty_data;
+  const std::vector<uint8_t> new_data{0x22};
+  CHECK(!universal_ble::UpdateScanManufacturerData<std::vector<uint8_t>>(
+      known_manufacturer_data, nullptr));
+  CHECK(known_manufacturer_data == std::vector<uint8_t>{0x11});
+  CHECK(!universal_ble::UpdateScanManufacturerData(known_manufacturer_data,
+                                                    &empty_data));
+  CHECK(known_manufacturer_data == std::vector<uint8_t>{0x11});
+  CHECK(universal_ble::UpdateScanManufacturerData(known_manufacturer_data,
+                                                   &new_data));
+  CHECK(known_manufacturer_data == new_data);
 
-  // Non-connectable advertisements (e.g. beacons) report non-connectable.
-  CHECK(DeriveConnectableState(/*is_connectable=*/false,
-                               /*is_scan_response=*/false,
-                               /*address_heard_connectable=*/false) == false);
-
-  // An answered scan request inherits connectable if heard connectable.
-  CHECK(DeriveConnectableState(/*is_connectable=*/false,
-                               /*is_scan_response=*/true,
-                               /*address_heard_connectable=*/true) == true);
-
-  // A scan response for an address never heard connectable reports
-  // non-connectable.
-  CHECK(DeriveConnectableState(/*is_connectable=*/false,
-                               /*is_scan_response=*/true,
-                               /*address_heard_connectable=*/false) == false);
-
-  // An advertisement whose connectability could not be read stays unknown
-  // instead of being reported as "not connectable": a concrete `false` would
-  // make connectableOnly drop every device on an affected host (#373).
-  CHECK(DeriveConnectableState(/*is_connectable=*/std::nullopt,
-                               /*is_scan_response=*/false,
-                               /*address_heard_connectable=*/false) ==
-        std::nullopt);
-
-  // Unknown also stays unknown when nothing in the cache can answer for it.
-  CHECK(DeriveConnectableState(/*is_connectable=*/std::nullopt,
-                               /*is_scan_response=*/true,
-                               /*address_heard_connectable=*/false) ==
-        std::nullopt);
-
-  // A scan response with an unanswered flag still inherits connectability from
-  // the cache: that answer comes from the cache, not from the packet.
-  CHECK(DeriveConnectableState(/*is_connectable=*/std::nullopt,
-                               /*is_scan_response=*/true,
-                               /*address_heard_connectable=*/true) == true);
-
-  // An unanswered scan response must not promote a device already known to be
-  // non-connectable either.
-  CHECK(DeriveConnectableState(/*is_connectable=*/std::nullopt,
-                               /*is_scan_response=*/false,
-                               /*address_heard_connectable=*/true) ==
-        std::nullopt);
+  // A scan response inherits the latest advertisement, including a change
+  // from connectable to non-connectable or to unknown.
+  ScanConnectability connectability;
+  CHECK(connectability.Observe(std::nullopt, true) == std::nullopt);
+  CHECK(connectability.Observe(true, false) == true);
+  CHECK(connectability.Observe(false, true) == true);
+  CHECK(connectability.Observe(false, false) == false);
+  CHECK(connectability.Observe(false, true) == false);
+  CHECK(connectability.Observe(std::nullopt, false) == std::nullopt);
+  CHECK(connectability.Observe(false, true) == std::nullopt);
 
   // Waiting for the first scan response:
   // The first scannable advertisement is held and starts the wait.
