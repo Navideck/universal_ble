@@ -1,6 +1,10 @@
 #pragma once
 
+#include <cstdint>
+#include <map>
 #include <memory>
+#include <mutex>
+#include <set>
 #include <utility>
 
 #include "address_cleanup_gate.h"
@@ -12,27 +16,53 @@ namespace universal_ble {
 // Requests arrive on the platform thread in call order, but each looks its
 // characteristic up on the thread pool first, and those lookups can finish
 // in any order. A Turn is taken on the platform thread; the request then
-// waits for the request before it to be issued, or to fail, before issuing
-// its own. Lookups still overlap; only the WinRT requests are ordered.
+// waits until every request before it has been issued, or has failed, before
+// issuing its own. Lookups still overlap; only the WinRT requests are ordered.
 //
-// Take requires the caller's lock. Turns are used from any thread.
+// Thread-safe. Turns are used from any thread and may outlive the order.
 class IssueOrder {
 public:
-  // Set once a request has been issued or has failed.
+  // Set once it is a request's turn.
   using Event = AddressCleanupGate::Signal;
 
+private:
+  struct State {
+    std::mutex mutex;
+    uint64_t next = 0;
+    // Every request before this one is issued or has failed.
+    uint64_t released = 0;
+    // Finished requests at or after `released`.
+    std::set<uint64_t> finished;
+    // The turn events of requests after `released`.
+    std::map<uint64_t, std::shared_ptr<Event>> waiting;
+
+    void Finish(uint64_t ticket) {
+      std::lock_guard<std::mutex> lock(mutex);
+      finished.insert(ticket);
+      while (finished.erase(released) > 0) {
+        ++released;
+        const auto it = waiting.find(released);
+        if (it != waiting.end()) {
+          it->second->Set();
+          waiting.erase(it);
+        }
+      }
+    }
+  };
+
+public:
   class Turn {
   public:
     Turn() = default;
-    Turn(std::shared_ptr<const Event> previous,
-         std::shared_ptr<const Event> own)
-        : previous_(std::move(previous)), own_(std::move(own)) {}
-    Turn(Turn &&other) noexcept = default;
+    Turn(Turn &&other) noexcept
+        : state_(std::move(other.state_)), ticket_(other.ticket_),
+          turn_(std::move(other.turn_)) {}
     Turn &operator=(Turn &&other) noexcept {
       if (this != &other) {
         Issued();
-        previous_ = std::move(other.previous_);
-        own_ = std::move(other.own_);
+        state_ = std::move(other.state_);
+        ticket_ = other.ticket_;
+        turn_ = std::move(other.turn_);
       }
       return *this;
     }
@@ -40,35 +70,53 @@ public:
     Turn &operator=(const Turn &) = delete;
     ~Turn() { Issued(); }
 
-    // The request to wait for, or nullptr when it is already out. Holding
-    // the result keeps its event valid.
+    // The event to wait for, or nullptr when it is already this request's
+    // turn. Holding the result keeps the event valid.
     std::shared_ptr<const Event> Pending() const {
-      return previous_ && !previous_->IsSet() ? previous_ : nullptr;
+      return turn_ && !turn_->IsSet() ? turn_ : nullptr;
     }
 
-    // Lets the next request go. Call right after issuing. A turn dropped
-    // without issuing, because its request failed first, does the same, so
-    // it never holds up the requests after it.
+    // Lets the requests after this one go once every request before it is
+    // out. Call right after issuing. A turn dropped without issuing, because
+    // its request failed, does the same, so it never holds up the requests
+    // after it, nor lets them pass one still waiting before it.
     void Issued() noexcept {
-      if (own_) {
-        own_->Set();
+      if (const auto state = std::exchange(state_, nullptr)) {
+        try {
+          state->Finish(ticket_);
+        } catch (...) {
+          // Only a failed lock or allocation gets here; nothing to report it
+          // with.
+        }
       }
-      own_.reset();
-      previous_.reset();
+      turn_.reset();
     }
 
   private:
-    std::shared_ptr<const Event> previous_;
-    std::shared_ptr<const Event> own_;
+    friend class IssueOrder;
+    Turn(std::shared_ptr<State> state, uint64_t ticket,
+         std::shared_ptr<const Event> turn)
+        : state_(std::move(state)), ticket_(ticket), turn_(std::move(turn)) {}
+
+    std::shared_ptr<State> state_;
+    uint64_t ticket_ = 0;
+    std::shared_ptr<const Event> turn_;
   };
 
   Turn Take() {
-    auto own = std::make_shared<const Event>();
-    return Turn(std::exchange(last_, own), own);
+    auto turn = std::make_shared<Event>();
+    std::lock_guard<std::mutex> lock(state_->mutex);
+    const auto ticket = state_->next++;
+    if (ticket == state_->released) {
+      turn->Set();
+    } else {
+      state_->waiting.emplace(ticket, turn);
+    }
+    return Turn(state_, ticket, std::move(turn));
   }
 
 private:
-  std::shared_ptr<const Event> last_;
+  std::shared_ptr<State> state_ = std::make_shared<State>();
 };
 
 }  // namespace universal_ble

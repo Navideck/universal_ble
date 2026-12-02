@@ -125,6 +125,9 @@ inline void LogCurrentException(const char *what) noexcept {
 struct CharacteristicLookup {
   GattCharacteristic characteristic{nullptr};
   std::optional<FlutterError> error;
+  // The device was read and has no such service or characteristic, as
+  // opposed to a query that failed.
+  bool absent = false;
 
   GattCharacteristic Take() {
     if (error.has_value()) {
@@ -148,6 +151,7 @@ LookupCharacteristicAsync(BluetoothLEDevice device, std::string service_uuid,
        {BluetoothCacheMode::Cached, BluetoothCacheMode::Uncached}) {
     const auto services =
         co_await device.GetGattServicesForUuidAsync(service_guid, mode);
+    out->absent = false;
     if (services.Status() != GattCommunicationStatus::Success) {
       out->error = create_flutter_error_from_gatt_result(
           services.Status(), services.ProtocolError());
@@ -156,6 +160,7 @@ LookupCharacteristicAsync(BluetoothLEDevice device, std::string service_uuid,
     if (services.Services().Size() == 0) {
       out->error = create_flutter_error(
           UniversalBleErrorCode::kServiceNotFound, "Service not found");
+      out->absent = true;
       continue;
     }
     const auto characteristics =
@@ -170,6 +175,7 @@ LookupCharacteristicAsync(BluetoothLEDevice device, std::string service_uuid,
       out->error = create_flutter_error(
           UniversalBleErrorCode::kCharacteristicNotFound,
           "Characteristic not found");
+      out->absent = true;
       continue;
     }
     out->error.reset();
@@ -178,19 +184,22 @@ LookupCharacteristicAsync(BluetoothLEDevice device, std::string service_uuid,
   }
 }
 
-// Waits until the request before this one in the device's order has been
-// issued. Past the deadline the request goes out of order rather than not at
-// all, so a lookup that never completes cannot stall every later request.
-inline IAsyncAction
-AwaitIssueTurnAsync(std::shared_ptr<const IssueOrder::Event> previous) {
+// Waits until every earlier request in the device's order has been issued or
+// has failed. False when that does not happen in time: the request then fails
+// (IssueTurnTimeout) rather than going out of order, so a lookup that never
+// completes cannot stall the requests after it forever.
+inline IAsyncOperation<bool>
+AwaitIssueTurnAsync(std::shared_ptr<const IssueOrder::Event> turn) {
   constexpr auto kIssueOrderWait = std::chrono::seconds(10);
-  if (!previous)
-    co_return;
-  if (!co_await winrt::resume_on_signal(previous->handle(), kIssueOrderWait)) {
-    UniversalBleLogger::LogWarning(
-        "The previous GATT request was not issued in time; issuing this one "
-        "out of order");
-  }
+  if (!turn)
+    co_return true;
+  co_return co_await winrt::resume_on_signal(turn->handle(), kIssueOrderWait);
+}
+
+inline FlutterError IssueTurnTimeout() {
+  return create_flutter_error(
+      UniversalBleErrorCode::kOperationTimeout,
+      "An earlier request to the device was not issued in time");
 }
 
 // Throws the error a GATT result's status maps to, unless it is Success.

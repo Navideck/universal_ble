@@ -91,7 +91,8 @@ fire_and_forget UniversalBlePlugin::ReadValueAsync(
           UniversalBleErrorCode::kCharacteristicDoesNotSupportRead,
           "Characteristic does not support read");
     }
-    co_await Unleased(plugin, AwaitIssueTurnAsync(turn.Pending()));
+    if (!co_await Unleased(plugin, AwaitIssueTurnAsync(turn.Pending())))
+      throw IssueTurnTimeout();
     auto request =
         gatt_characteristic.ReadValueAsync(BluetoothCacheMode::Uncached);
     turn.Issued();
@@ -146,7 +147,8 @@ fire_and_forget UniversalBlePlugin::WriteValueAsync(
           UniversalBleErrorCode::kCharacteristicDoesNotSupportWrite,
           "Characteristic does not support Write");
     }
-    co_await Unleased(plugin, AwaitIssueTurnAsync(turn.Pending()));
+    if (!co_await Unleased(plugin, AwaitIssueTurnAsync(turn.Pending())))
+      throw IssueTurnTimeout();
     auto request = gatt_characteristic.WriteValueWithResultAsync(
         from_bytevc(value), without_response
                                 ? GattWriteOption::WriteWithoutResponse
@@ -189,7 +191,8 @@ fire_and_forget UniversalBlePlugin::ReadDescriptorValueAsync(
                     uuid_to_guid(descriptor), BluetoothCacheMode::Uncached));
     ThrowIfFailed("ReadDescriptorValue", target, found);
     const auto gatt_descriptor = FirstDescriptorOrThrow(found, descriptor);
-    co_await Unleased(plugin, AwaitIssueTurnAsync(turn.Pending()));
+    if (!co_await Unleased(plugin, AwaitIssueTurnAsync(turn.Pending())))
+      throw IssueTurnTimeout();
     auto request = gatt_descriptor.ReadValueAsync(BluetoothCacheMode::Uncached);
     turn.Issued();
     const auto read = co_await Unleased(plugin, std::move(request));
@@ -231,7 +234,8 @@ fire_and_forget UniversalBlePlugin::WriteDescriptorValueAsync(
                     uuid_to_guid(descriptor), BluetoothCacheMode::Uncached));
     ThrowIfFailed("WriteDescriptorValue", target, found);
     const auto gatt_descriptor = FirstDescriptorOrThrow(found, descriptor);
-    co_await Unleased(plugin, AwaitIssueTurnAsync(turn.Pending()));
+    if (!co_await Unleased(plugin, AwaitIssueTurnAsync(turn.Pending())))
+      throw IssueTurnTimeout();
     auto request = gatt_descriptor.WriteValueWithResultAsync(from_bytevc(value));
     turn.Issued();
     const auto write = co_await Unleased(plugin, std::move(request));
@@ -264,9 +268,11 @@ void UniversalBlePlugin::RequestMtu(
 // After a service change, each subscription's characteristic is looked up
 // again and its handler moved to the new object; Microsoft specifies Cached
 // here, as Windows refreshes its cache while processing the change. A
-// subscription whose characteristic is gone is dropped. A subscription with
-// a CCCD write in flight is skipped; the write refreshes again when it is
-// done (see SetNotifiableAsync).
+// subscription whose characteristic is gone is dropped; one whose lookup
+// fails otherwise keeps its handler. A subscription with a CCCD write in
+// flight is skipped; the write refreshes again when it is done (see
+// SetNotifiableAsync). A refresh overtaken by a later service change leaves
+// the subscriptions to the refresh that change started.
 fire_and_forget UniversalBlePlugin::RefreshSubscriptionsAsync(
     std::weak_ptr<Connection> weak_connection) {
   ScopedLease plugin(callback_operations_);
@@ -279,11 +285,13 @@ fire_and_forget UniversalBlePlugin::RefreshSubscriptionsAsync(
       co_return;
     std::vector<SubscriptionKey> keys;
     BluetoothLEDevice device{nullptr};
+    uint64_t services_changes = 0;
     {
       std::lock_guard<std::mutex> lock(connections_mutex_);
       if (connection->closed.load())
         co_return;
       device = connection->objects.device;
+      services_changes = connection->services_changes;
       for (const auto &[key, subscription] :
            connection->objects.subscriptions) {
         if (subscription.token.has_value())
@@ -307,12 +315,18 @@ fire_and_forget UniversalBlePlugin::RefreshSubscriptionsAsync(
         auto &subscriptions = connection->objects.subscriptions;
         const auto it = subscriptions.find(key);
         const bool live = !connection->closed.load() &&
+                          connection->services_changes == services_changes &&
                           it != subscriptions.end() &&
                           it->second.operation == 0 &&
                           it->second.token.has_value();
         if (!live) {
           stale = lookup->characteristic;
           stale_token = added;
+        } else if (!added.has_value() && !lookup->absent) {
+          UniversalBleLogger::LogWarning(
+              "Keeping the subscription to " + key.second +
+              " after a service change; lookup failed: " +
+              lookup->error->message());
         } else if (!added.has_value()) {
           UniversalBleLogger::LogWarning(
               "Dropping the subscription to " + key.second +
@@ -546,7 +560,8 @@ fire_and_forget UniversalBlePlugin::SetNotifiableAsync(
 
     // Waited for before the subscription is claimed, so the claim is not
     // held while an earlier request is still looking its characteristic up.
-    co_await Unleased(plugin, AwaitIssueTurnAsync(turn.Pending()));
+    if (!co_await Unleased(plugin, AwaitIssueTurnAsync(turn.Pending())))
+      throw IssueTurnTimeout();
     bool subscribed = false;
     uint64_t services_changes = 0;
     {

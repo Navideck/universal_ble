@@ -68,6 +68,48 @@ int main() {
     CHECK(second.Pending() == nullptr);
   }
 
+  // A request that fails while an earlier one is still pending does not let
+  // the request after it pass that earlier one.
+  {
+    IssueOrder order;
+    auto first = order.Take();
+    auto second = order.Take();
+    auto third = order.Take();
+    second.Issued();  // Failed before issuing.
+    const auto pending = third.Pending();
+    CHECK(pending != nullptr);
+    CHECK(!pending->IsSet());
+    first.Issued();
+    CHECK(pending->IsSet());
+    CHECK(third.Pending() == nullptr);
+  }
+
+  // Requests that finish out of order release the ones after them in order.
+  {
+    IssueOrder order;
+    auto first = order.Take();
+    auto second = order.Take();
+    auto third = order.Take();
+    auto fourth = order.Take();
+    third.Issued();
+    second.Issued();
+    CHECK(fourth.Pending() != nullptr);
+    first.Issued();
+    CHECK(fourth.Pending() == nullptr);
+  }
+
+  // A turn may outlive the order it was taken from.
+  {
+    IssueOrder::Turn survivor;
+    {
+      IssueOrder order;
+      auto first = order.Take();
+      survivor = order.Take();
+    }
+    CHECK(survivor.Pending() == nullptr);
+    survivor.Issued();
+  }
+
   // Issuing twice, and moving a turn, keep the chain intact.
   {
     IssueOrder order;
