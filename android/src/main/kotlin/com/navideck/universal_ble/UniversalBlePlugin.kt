@@ -345,7 +345,7 @@ class UniversalBlePlugin : UniversalBlePlatformChannel, BluetoothGattCallback(),
             if (currentState == BluetoothGatt.STATE_CONNECTED) {
                 UniversalBleLogger.logError("$deviceId Already connected")
                 mainThreadHandler?.post {
-                    callbackChannel?.onConnectionChanged(deviceId, true, null, null, null, null) {}
+                    callbackChannel?.onConnectionChanged(deviceId, true, null, null, null) {}
                 }
                 return
             } else if (currentState == BluetoothGatt.STATE_CONNECTING) {
@@ -381,7 +381,7 @@ class UniversalBlePlugin : UniversalBlePlatformChannel, BluetoothGattCallback(),
         if (client == null) {
             cleanUpConnection(deviceId)
             mainThreadHandler?.post {
-                callbackChannel?.onConnectionChanged(deviceId, false, null, null, null, null) {}
+                callbackChannel?.onConnectionChanged(deviceId, false, null, null, null) {}
             }
         } else {
             // cleanConnection() also cancels the client's autoConnect, so an
@@ -1857,7 +1857,7 @@ class UniversalBlePlugin : UniversalBlePlatformChannel, BluetoothGattCallback(),
                 gatt.close()
                 // A newer connect() owns this address now; its state is not ours to report.
                 if (!gattRegistry.isKnown(deviceId)) {
-                    callbackChannel?.onConnectionChanged(deviceId, false, null, null, null, null) {}
+                    callbackChannel?.onConnectionChanged(deviceId, false, null, null, null) {}
                 }
             }
         }, gattCloseTimeoutMs)
@@ -2026,7 +2026,7 @@ class UniversalBlePlugin : UniversalBlePlatformChannel, BluetoothGattCallback(),
             client.setState(GattClient.State.CONNECTED)
             mainThreadHandler?.post {
                 callbackChannel?.onConnectionChanged(
-                    gatt.device.address, true, status.parseHciErrorCode(), status.toConnectionErrorCode(), status.toGattErrorCode(), null
+                    gatt.device.address, true, status.parseHciErrorCode(), status.toConnectionErrorCode(), status.toGattErrorCode()
                 ) {}
             }
         } else if (newState == BluetoothGatt.STATE_DISCONNECTED) {
@@ -2071,7 +2071,6 @@ class UniversalBlePlugin : UniversalBlePlatformChannel, BluetoothGattCallback(),
                         status.parseHciErrorCode(),
                         status.toConnectionErrorCode(wasConnected),
                         status.toGattErrorCode(),
-                        null,
                     ) {}
                 }
             }

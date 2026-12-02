@@ -654,8 +654,6 @@ abstract class UniversalBleCallbackChannel {
   /// mapped on the native side from `CBError.Code` (Apple) or the GATT
   /// `status` (Android). [nativeErrorCode] is that raw platform value.
   /// Both are `null` when there is no error or the platform has no code.
-  /// [connectPending] marks a link loss while an explicit connect is still
-  /// in progress.
   @asyncCallback
   void onConnectionChanged(
     String deviceId,
@@ -663,7 +661,6 @@ abstract class UniversalBleCallbackChannel {
     String? error,
     UniversalBleErrorCode? errorCode,
     int? nativeErrorCode,
-    bool? connectPending,
   );
 
   @asyncCallback

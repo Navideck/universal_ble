@@ -231,9 +231,6 @@ void main() {
             const Duration(milliseconds: 10),
             const Duration(milliseconds: 25),
           ]) {
-            await peripheral.subscribe(HilUuid.notify);
-            final lostLink =
-                peripheral.connections.firstWhere((connected) => !connected);
             try {
               await peripheral.requestDisconnect(Duration.zero);
             } catch (_) {
@@ -244,13 +241,6 @@ void main() {
             await UniversalBle.connect(
               peripheral.deviceId,
               timeout: HilPeripheral.operationTimeout,
-            );
-            expect(await lostLink.timeout(HilPeripheral.operationTimeout),
-                isFalse);
-            expect(
-              UniversalBle.isSubscribed(peripheral.deviceId, HilUuid.notify,
-                  serviceId: HilUuid.service),
-              isFalse,
             );
             expect(
               utf8.decode(await peripheral.read(HilUuid.read)),

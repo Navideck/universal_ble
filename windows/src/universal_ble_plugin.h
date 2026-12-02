@@ -18,10 +18,10 @@
 #include "generated/universal_ble.g.h"
 #include "address_cleanup_gate.h"
 #include "async_operation_tracker.h"
-#include "connection_event_policy.h"
 #include "helper/universal_ble_base.h"
 #include "helper/universal_enum.h"
 #include "helper/utils.h"
+#include "issue_order.h"
 #include "ui_thread_handler.hpp"
 #include "scan_filter_matcher.h"
 #include "scan_result_merge.h"
@@ -41,16 +41,13 @@ namespace universal_ble {
 struct ScanRecord {
   // Every packet merged so far, as reported.
   UniversalBleScanResult result;
-  ScanConnectability connectability;
-  flutter::EncodableList advertisement_manufacturer_data;
-  flutter::EncodableList response_manufacturer_data;
+  // Heard in a connectable packet; a scan response does not say.
+  bool heard_connectable = false;
   ScanResponseWait wait = ScanResponseWait::kNone;
-  std::string fallback_name;
 };
 
 // A device Windows knows, from the lookup made when a scan starts.
 struct KnownDevice {
-  DeviceInformation info{nullptr};
   bool is_paired = false;
   std::string name;
 };
@@ -64,12 +61,6 @@ struct Subscription {
   std::optional<event_token> token;
   // Nonzero while a CCCD write for this characteristic runs; names it.
   uint64_t operation = 0;
-  uint64_t handler_id = 0;
-  uint64_t handler_services_revision = 0;
-
-  bool NeedsRefresh(uint64_t revision) const {
-    return token.has_value() && handler_services_revision != revision;
-  }
 };
 
 // Service and characteristic UUID, as the caller passed them.
@@ -97,19 +88,18 @@ struct Connection {
   // an autoConnect connection is down and Windows re-establishes it
   // (GattSession.MaintainConnection).
   bool connected = false;
-  // Changes when a retained record loses its physical link.
-  std::atomic<uint64_t> link_generation{0};
   // Set when the record leaves the plugin's map, which it is in exactly
   // while this is false. Readable without the lock.
   std::atomic<bool> closed{false};
-  // The latest explicit connect request while confirming an existing link.
-  std::optional<bool> requested_auto_connect;
   ConnectionObjects objects;
   // Holds the address from the attempt's first WinRT call until the objects
   // are closed, so a reconnect waits for the close.
   AddressCleanupGate::Reservation reservation;
   uint64_t next_operation = 0;
-  // Counts GattServicesChanged events so each handler can track its revision.
+  // Reads, writes, descriptor accesses and CCCD writes go out in call order.
+  IssueOrder issue_order;
+  // Counts GattServicesChanged events, so a CCCD write that overlapped one
+  // refreshes subscriptions once it is done.
   uint64_t services_changes = 0;
 };
 
@@ -126,12 +116,6 @@ struct LiveConnection {
   std::shared_ptr<Connection> connection;
   BluetoothLEDevice device{nullptr};
   GattSession session{nullptr};
-  uint64_t link_generation = 0;
-
-  bool IsCurrent() const {
-    return connection && !connection->closed.load() &&
-           connection->link_generation.load() == link_generation;
-  }
 };
 
 struct PeripheralGattCharacteristicObject {
@@ -228,20 +212,20 @@ private:
   uint64_t scan_generation_ = 0;
   BluetoothLEAdvertisementWatcher scan_watcher_{nullptr};
   ScanFilterValues scan_filter_{};
-  // LE device metadata by lower-case address, from the watcher for this scan.
+  // Paired LE devices by lower-case address, from the lookup for this scan.
   std::unordered_map<std::string, KnownDevice> known_devices_{};
   // DeviceInformation id to lower-case address, for Removed, which carries
   // only the id.
-  std::unordered_map<std::string, std::string> scan_device_ids_{};
+  std::unordered_map<std::string, std::string> paired_ids_{};
   bool pairing_state_known_ = false;
   std::unordered_map<std::string, ScanRecord> scan_records_{};
 
-  // Watches LE device metadata while a scan runs. Platform thread only.
-  DeviceWatcher scan_device_watcher_{nullptr};
-  event_token scan_device_added_token_;
-  event_token scan_device_updated_token_;
-  event_token scan_device_removed_token_;
-  event_token scan_device_completed_token_;
+  // Watches the paired devices while a scan runs. Platform thread only.
+  DeviceWatcher paired_watcher_{nullptr};
+  event_token paired_added_token_;
+  event_token paired_updated_token_;
+  event_token paired_removed_token_;
+  event_token paired_completed_token_;
   event_token bluetooth_le_watcher_received_token_;
   event_token bluetooth_le_watcher_stopped_token_;
   event_revoker<IRadio> radio_state_changed_revoker_;
@@ -287,13 +271,11 @@ private:
   // failure.
   void FailConnection(const std::shared_ptr<Connection> &connection,
                       const std::string &error) noexcept;
-  // A generation guards attempt results against superseded records (0 means
-  // no record). A link loss before replacement is delivered in queue order.
+  // Posts a connection event, delivered only if the address is still at
+  // `expected_generation` then (0: no record).
   void NotifyConnectionChanged(uint64_t bluetooth_address, bool connected,
                                std::optional<std::string> error,
-                               uint64_t expected_generation,
-                               ConnectionEventKind kind =
-                                   ConnectionEventKind::kAttemptResult);
+                               uint64_t expected_generation);
   void ConnectionStatusChanged(const std::weak_ptr<Connection> &connection,
                                const BluetoothLEDevice &sender);
   fire_and_forget RefreshSubscriptionsAsync(
@@ -306,8 +288,9 @@ private:
   static void RemoveValueChangedHandlers(
       std::map<SubscriptionKey, Subscription> &subscriptions);
   void ResetState();
-  // Throws kDeviceNotFound for an unknown address and kDeviceDisconnected
-  // for a retained connection whose link is down.
+  // The connected record for `device_id`. Throws kDeviceNotFound when there
+  // is none, and kDeviceDisconnected while the record is not connected: an
+  // autoConnect link that is down, or an attempt still running.
   LiveConnection RequireConnected(const std::string &device_id);
   /// RequireConnected, and also throws kDeviceDisconnected when the link is
   /// down. The record stays until WinRT reports the drop, so a request
@@ -315,16 +298,18 @@ private:
   /// unrelated GATT status. A status read that throws counts as connected:
   /// the operation itself reports the real error.
   LiveConnection RequireLive(const std::string &device_id);
-  static void RequireLiveLink(const LiveConnection &live);
+  // A place in the connection's request order. Take it on the platform
+  // thread, where requests arrive in call order.
+  IssueOrder::Turn TakeIssueTurn(const std::shared_ptr<Connection> &connection);
   event_token RegisterValueChangedHandler(
       const std::shared_ptr<Connection> &connection,
       const std::string &service_id, const std::string &characteristic_id,
-      const GattCharacteristic &characteristic, uint64_t handler_id);
+      const GattCharacteristic &characteristic);
   void GattCharacteristicValueChanged(
       const std::weak_ptr<Connection> &connection,
       const std::string &device_id, const std::string &service_id,
       const std::string &characteristic_id,
-      uint64_t handler_id, const GattValueChangedEventArgs &args);
+      const GattValueChangedEventArgs &args);
 
   fire_and_forget ReadValueAsync(
       std::string device_id, std::string service, std::string characteristic,
@@ -349,10 +334,8 @@ private:
       std::string device_id, bool with_descriptors,
       std::function<void(ErrorOr<flutter::EncodableList> reply)> result);
   static IAsyncAction DiscoverServicesOnceAsync(
-      LiveConnection live, bool with_descriptors,
-      BluetoothCacheMode cache_mode,
-      std::shared_ptr<ServiceDiscovery> out,
-      GattDeviceServicesResult services = nullptr);
+      BluetoothLEDevice device, bool with_descriptors,
+      std::shared_ptr<ServiceDiscovery> out);
   fire_and_forget PairAsync(std::string device_id, bool custom_ceremony,
                             std::function<void(ErrorOr<bool> reply)> result);
   fire_and_forget GetSystemDevicesAsync(
@@ -371,16 +354,15 @@ private:
   void RadioStateChanged(const Radio &sender, const IInspectable &);
   fire_and_forget SetRadioStateAsync(
       RadioState state, std::function<void(ErrorOr<bool> reply)> result);
-  void StartScanDeviceWatcher(uint64_t scan_generation);
-  void StopScanDeviceWatcher() noexcept;
-  void ScanDeviceAdded(uint64_t scan_generation,
+  void StartPairedDeviceWatcher(uint64_t scan_generation);
+  void StopPairedDeviceWatcher() noexcept;
+  void PairedDeviceAdded(uint64_t scan_generation,
                          const DeviceInformation &device);
-  void ScanDeviceUpdated(uint64_t scan_generation,
-                         const DeviceInformationUpdate &update);
-  void ScanDeviceRemoved(uint64_t scan_generation, const std::string &id);
-  void ScanDevicesEnumerated(uint64_t scan_generation);
+  void PairedDeviceRemoved(uint64_t scan_generation, const std::string &id);
+  void PairedDevicesEnumerated(uint64_t scan_generation);
   void UpdateScanRecordLocked(const std::string &device_id);
   uint64_t ResetScanStateLocked();
+  bool ApplyKnownDeviceLocked(UniversalBleScanResult &scan_result) const;
   void DisposeAdvertisementWatcher() noexcept;
   fire_and_forget LoadPeripheralSupportAsync();
   void PushScanResultLocked(UniversalBleScanResult scan_result,

@@ -22,7 +22,6 @@ import 'universal_ble_test_mock.dart';
 class _MockPlatform extends UniversalBlePlatformMock {
   final List<String> readCalls = [];
   Completer<void>? readCompleter;
-  bool waitForConnectionEvent = false;
 
   @override
   Future<Uint8List> readValue(
@@ -47,7 +46,7 @@ class _MockPlatform extends UniversalBlePlatformMock {
     ConnectionPlatformConfig? platformConfig,
   }) async {
     // Report the connection back with a DIFFERENT case than the caller passed — the original hang scenario.
-    if (!waitForConnectionEvent) updateConnection(deviceId.toLowerCase(), true);
+    updateConnection(deviceId.toLowerCase(), true);
   }
 
   @override
@@ -181,51 +180,6 @@ void main() {
     UniversalBle.setInstance(_MockPlatform());
     // Must not throw / time out: connect(upper) awaits a lower-case connection update (the original hang).
     await UniversalBle.connect(upper, timeout: const Duration(seconds: 2));
-  });
-
-  group('replacing a connection', () {
-    const serviceId = '180d';
-    late _MockPlatform platform;
-
-    setUp(() {
-      platform = _MockPlatform()..waitForConnectionEvent = true;
-      UniversalBle.setInstance(platform);
-    });
-
-    test('reports the link loss and clears subscriptions while connect waits',
-        () async {
-      await UniversalBle.subscribeNotifications(upper, serviceId, charId);
-      expect(UniversalBle.isSubscribed(lower, charId, serviceId: serviceId),
-          isTrue);
-      final events =
-          UniversalBle.connectionChangeStream(upper).take(2).toList();
-      final loss = UniversalBle.connectionChangeStream(lower).first;
-      final connecting = UniversalBle.connect(upper);
-      final connected = expectLater(connecting, completes);
-
-      platform.updateConnectionWhileConnecting('Aa:Bb:Cc:Dd:Ee:Ff');
-      expect((await loss).connectPending, isTrue);
-      expect(UniversalBle.isSubscribed(lower, charId, serviceId: serviceId),
-          isFalse);
-      platform.updateConnection(lower, true);
-
-      await connected;
-      final updates = await events;
-      expect(updates.map((update) => update.deviceId), [lower, lower]);
-      expect(updates.map((update) => update.isConnected), [false, true]);
-      expect(updates.map((update) => update.connectPending), [true, false]);
-    });
-
-    test('fails a pending connect after an explicit disconnect', () async {
-      final connecting = UniversalBle.connect(upper);
-      final failure =
-          expectLater(connecting, throwsA(isA<ConnectionException>()));
-
-      platform.updateConnectionWhileConnecting(lower);
-      platform.updateConnection(lower, false);
-
-      await failure;
-    });
   });
 
   test('pairing-state dedup treats the two cases as one device', () async {

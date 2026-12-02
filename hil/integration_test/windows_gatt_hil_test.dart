@@ -111,6 +111,44 @@ void main() {
         await peripheral.unsubscribe(HilUuid.notify);
       },
     );
+
+    testWidgets(
+      '[WIN-GATT-005] issues writes the app does not await in call order',
+      (_) async {
+        // Each write looks its characteristic up before it is issued. The
+        // lookups may finish in any order; the writes must not, so the value
+        // written last is the one the peripheral keeps.
+        UniversalBle.queueType = QueueType.none;
+        const count = 20;
+        for (final withoutResponse in [false, true]) {
+          final before = await peripheral.readState();
+          await Future.wait([
+            for (var i = 0; i < count; i++)
+              peripheral.write(
+                withoutResponse ? HilUuid.writeWithoutResponse : HilUuid.write,
+                [0x60, i],
+                withoutResponse: withoutResponse,
+              ),
+          ]);
+          await _eventually(() async {
+            final state = await peripheral.readState();
+            return withoutResponse
+                ? state.writesWithoutResponse - before.writesWithoutResponse ==
+                    count
+                : state.writesWithResponse - before.writesWithResponse ==
+                    count;
+          });
+          expect(
+            await peripheral.read(
+              withoutResponse
+                  ? HilUuid.writeWithoutResponseMirror
+                  : HilUuid.writeMirror,
+            ),
+            orderedEquals([0x60, count - 1]),
+          );
+        }
+      },
+    );
   });
 }
 

@@ -36,7 +36,6 @@ list(APPEND PLUGIN_SOURCES
   "src/universal_ble_plugin.h"
   "src/scanner.cpp"
   "src/connection.cpp"
-  "src/connection_event_policy.h"
   "src/gatt_client.cpp"
   "src/peripheral.cpp"
   "src/plugin_helpers.h"

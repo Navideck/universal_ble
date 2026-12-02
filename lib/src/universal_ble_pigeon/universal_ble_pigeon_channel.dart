@@ -316,14 +316,8 @@ class UniversalBlePigeonChannel extends UniversalBlePlatform
     String? error,
     UniversalBleErrorCode? errorCode,
     int? nativeErrorCode,
-    bool? connectPending,
-  ) async {
-    if (connectPending == true) {
-      updateConnectionWhileConnecting(deviceId);
-    } else {
+  ) async =>
       updateConnection(deviceId, connected, error, errorCode, nativeErrorCode);
-    }
-  }
 
   @override
   Future<void> onScanResult(UniversalBleScanResult result) async {

@@ -2800,15 +2800,8 @@ abstract class UniversalBleCallbackChannel {
   /// mapped on the native side from `CBError.Code` (Apple) or the GATT
   /// `status` (Android). [nativeErrorCode] is that raw platform value.
   /// Both are `null` when there is no error or the platform has no code.
-  /// [connectPending] marks a link loss while an explicit connect is still
-  /// in progress.
-  Future<void> onConnectionChanged(
-      String deviceId,
-      bool connected,
-      String? error,
-      UniversalBleErrorCode? errorCode,
-      int? nativeErrorCode,
-      bool? connectPending);
+  Future<void> onConnectionChanged(String deviceId, bool connected,
+      String? error, UniversalBleErrorCode? errorCode, int? nativeErrorCode);
 
   Future<void> onConnectionParametersUpdated(
       BleConnectionParametersChange update);
@@ -2937,15 +2930,9 @@ abstract class UniversalBleCallbackChannel {
           final UniversalBleErrorCode? arg_errorCode =
               args[3] as UniversalBleErrorCode?;
           final int? arg_nativeErrorCode = args[4] as int?;
-          final bool? arg_connectPending = args[5] as bool?;
           try {
-            await api.onConnectionChanged(
-                arg_deviceId,
-                arg_connected,
-                arg_error,
-                arg_errorCode,
-                arg_nativeErrorCode,
-                arg_connectPending);
+            await api.onConnectionChanged(arg_deviceId, arg_connected,
+                arg_error, arg_errorCode, arg_nativeErrorCode);
             return wrapResponse(empty: true);
           } on PlatformException catch (e) {
             return wrapResponse(error: e);

@@ -374,7 +374,7 @@ private class BleCentralDarwin: NSObject, UniversalBlePlatformChannel, CBCentral
     autoConnectDevices.remove(deviceId)
     guard let peripheral = peripheralCache.find(deviceId, manager: manager) else {
       routedPeripheralByDevice.removeValue(forKey: Self.routedKey(deviceId))
-      callbackChannel.onConnectionChanged(deviceId: deviceId, connected: false, error: nil, errorCode: nil, nativeErrorCode: nil, connectPending: nil) { _ in }
+      callbackChannel.onConnectionChanged(deviceId: deviceId, connected: false, error: nil, errorCode: nil, nativeErrorCode: nil) { _ in }
       cleanUpConnectionForDevice(deviceId: deviceId)
       return
     }
@@ -839,7 +839,7 @@ private class BleCentralDarwin: NSObject, UniversalBlePlatformChannel, CBCentral
         // Notify Dart if already connected; on a cold relaunch the Dart layer
         // re-subscribes on resume using the cached peripheral.
         if peripheral.state == .connected {
-          callbackChannel.onConnectionChanged(deviceId: deviceId, connected: true, error: nil, errorCode: nil, nativeErrorCode: nil, connectPending: nil) { _ in }
+          callbackChannel.onConnectionChanged(deviceId: deviceId, connected: true, error: nil, errorCode: nil, nativeErrorCode: nil) { _ in }
         }
       }
     }
@@ -918,7 +918,7 @@ private class BleCentralDarwin: NSObject, UniversalBlePlatformChannel, CBCentral
 
   public func centralManager(_: CBCentralManager, didConnect peripheral: CBPeripheral) {
     setRoutedPeripheral(peripheral, for: peripheral.uuid.uuidString)
-    callbackChannel.onConnectionChanged(deviceId: peripheral.uuid.uuidString, connected: true, error: nil, errorCode: nil, nativeErrorCode: nil, connectPending: nil) { _ in }
+    callbackChannel.onConnectionChanged(deviceId: peripheral.uuid.uuidString, connected: true, error: nil, errorCode: nil, nativeErrorCode: nil) { _ in }
   }
 
   private func handlePeripheralDisconnection(peripheral: CBPeripheral, error: Error?) {
@@ -926,7 +926,7 @@ private class BleCentralDarwin: NSObject, UniversalBlePlatformChannel, CBCentral
     autoConnectDevices.remove(deviceId)
     clearRoutedPeripheral(peripheral)
     callbackChannel.onConnectionChanged(
-      deviceId: deviceId, connected: false, error: error?.localizedDescription, errorCode: error?.connectionErrorCode, nativeErrorCode: error?.nativeCode, connectPending: nil
+      deviceId: deviceId, connected: false, error: error?.localizedDescription, errorCode: error?.connectionErrorCode, nativeErrorCode: error?.nativeCode
     ) { _ in }
     cleanUpConnection(deviceId: deviceId, peripheral: peripheral)
   }
@@ -957,7 +957,7 @@ private class BleCentralDarwin: NSObject, UniversalBlePlatformChannel, CBCentral
   public func centralManager(_: CBCentralManager, didFailToConnect peripheral: CBPeripheral, error: Error?) {
     clearRoutedPeripheral(peripheral)
     callbackChannel.onConnectionChanged(
-      deviceId: peripheral.uuid.uuidString, connected: false, error: error?.localizedDescription, errorCode: error?.connectionErrorCode, nativeErrorCode: error?.nativeCode, connectPending: nil
+      deviceId: peripheral.uuid.uuidString, connected: false, error: error?.localizedDescription, errorCode: error?.connectionErrorCode, nativeErrorCode: error?.nativeCode
     ) { _ in }
     cleanUpConnection(deviceId: peripheral.uuid.uuidString, peripheral: peripheral)
   }

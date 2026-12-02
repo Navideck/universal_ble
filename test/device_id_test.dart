@@ -4,13 +4,6 @@ import 'package:universal_ble/universal_ble.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:universal_ble/src/utils/device_id.dart';
 
-import 'universal_ble_test_mock.dart';
-
-class _OpaqueDevicePlatform extends UniversalBlePlatformMock {
-  @override
-  bool get hasAddressDeviceIds => false;
-}
-
 /// [DeviceId] is the one place device-id case conversion lives: the canonical form the Dart layer
 /// emits/matches/keys by, and the native form channel calls take.
 void main() {
@@ -95,23 +88,6 @@ void main() {
   group('opaque ids', () {
     // Chromium reports Base64 of a random value; folding one corrupts it.
     const opaque = 'mHZbW+PZqBpUlZlVQrPzOQ==';
-
-    test('keeps the original token when reporting a pending reconnect',
-        () async {
-      final platform = _OpaqueDevicePlatform();
-      final event = platform.connectionChangeStream(opaque).first;
-      final otherEvent =
-          platform.connectionChangeStream(opaque.toLowerCase()).first;
-
-      platform.updateConnection(opaque.toLowerCase(), true);
-      platform.updateConnectionWhileConnecting(opaque);
-
-      final change = await event;
-      expect(change.deviceId, opaque);
-      expect(change.isConnected, isFalse);
-      expect(change.connectPending, isTrue);
-      expect((await otherEvent).connectPending, isFalse);
-    });
 
     test('are carried through untouched in both forms', () {
       expect(DeviceId.opaque(opaque).canonical, opaque);

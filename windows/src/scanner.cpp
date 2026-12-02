@@ -1,5 +1,5 @@
 // Scanning: the advertisement watcher, merging packets into one result per
-// device, and Windows device metadata.
+// device, and the paired-device lookup.
 #include "universal_ble_plugin.h"
 
 #include "plugin_helpers.h"
@@ -10,18 +10,6 @@
 namespace universal_ble {
 
 const auto device_address_key = L"System.Devices.Aep.DeviceAddress";
-const auto device_paired_key = L"System.Devices.Aep.IsPaired";
-
-bool ScanDeviceIsPaired(const DeviceInformation &device) {
-  const auto properties = device.Properties();
-  if (properties.HasKey(device_paired_key)) {
-    const auto value = lookup_i_property_value(
-        properties, device_paired_key, "IsPaired", "ScanDeviceIsPaired");
-    if (value)
-      return value.GetBoolean();
-  }
-  return device.Pairing().IsPaired();
-}
 
 std::optional<FlutterError> UniversalBlePlugin::StartScan(
     const UniversalScanFilter *filter, const UniversalScanConfig *config) {
@@ -40,7 +28,7 @@ std::optional<FlutterError> UniversalBlePlugin::StartScan(
       scan_filter_ = filter != nullptr ? ToScanFilter(*filter)
                                        : ScanFilterValues();
     }
-    StartScanDeviceWatcher(scan_generation);
+    StartPairedDeviceWatcher(scan_generation);
 
     // A new watcher for every scan; DisposeAdvertisementWatcher above
     // released the previous one.
@@ -130,13 +118,13 @@ std::optional<FlutterError> UniversalBlePlugin::StopScan() {
 uint64_t UniversalBlePlugin::ResetScanStateLocked() {
   scan_records_.clear();
   known_devices_.clear();
-  scan_device_ids_.clear();
+  paired_ids_.clear();
   pairing_state_known_ = false;
   return ++scan_generation_;
 }
 
 void UniversalBlePlugin::DisposeAdvertisementWatcher() noexcept {
-  StopScanDeviceWatcher();
+  StopPairedDeviceWatcher();
   if (!bluetooth_le_watcher_)
     return;
   // Packets the watcher is still delivering are dropped from here on.
@@ -184,34 +172,13 @@ void UniversalBlePlugin::PushScanResultLocked(
   if (!inserted) {
     MergeScanPacket(record.result, scan_result, is_scan_response);
   }
-  const auto connectable =
-      record.connectability.Observe(is_connectable, is_scan_response);
-  auto &manufacturer_data = is_scan_response
-                                ? record.response_manufacturer_data
-                                : record.advertisement_manufacturer_data;
-  const auto *packet_data = scan_result.manufacturer_data_list();
-  const bool carries_manufacturer_data =
-      UpdateScanManufacturerData(manufacturer_data, packet_data);
-  if (carries_manufacturer_data && !is_scan_response && !expects_scan_response)
-    record.response_manufacturer_data.clear();
-  auto merged_data = manufacturer_data;
-  const auto &other_manufacturer_data =
-      is_scan_response ? record.advertisement_manufacturer_data
-                       : record.response_manufacturer_data;
-  const auto value = [](const flutter::EncodableValue &entry) {
-    return std::any_cast<const UniversalManufacturerData &>(
-        std::get<flutter::CustomEncodableValue>(entry));
-  };
-  for (const auto &entry : other_manufacturer_data) {
-    if (std::none_of(merged_data.begin(), merged_data.end(),
-                     [&](const auto &existing) {
-                       return value(existing) == value(entry);
-                     })) {
-      merged_data.push_back(entry);
-    }
+  if (is_connectable.value_or(false)) {
+    record.heard_connectable = true;
   }
-  record.result.set_manufacturer_data_list(merged_data);
-
+  // Unknown stays unknown: a concrete `false` would make `connectableOnly`
+  // drop every device on a host where the query fails (#373).
+  const auto connectable = DeriveConnectableState(
+      is_connectable, is_scan_response, record.heard_connectable);
   if (connectable.has_value()) {
     record.result.set_connectable(connectable.value());
   } else {
@@ -245,6 +212,9 @@ void UniversalBlePlugin::MergeScanPacket(UniversalBleScanResult &merged,
         merged.name()->size() > packet.name()->size())) {
     merged.set_name(*packet.name());
   }
+  if (packet.is_paired() != nullptr) {
+    merged.set_is_paired(packet.is_paired());
+  }
   if (packet.rssi() != nullptr) {
     merged.set_rssi(packet.rssi());
   }
@@ -268,24 +238,28 @@ void UniversalBlePlugin::MergeScanPacket(UniversalBleScanResult &merged,
     }
     merged.set_service_data(data);
   }
+  if (has_items(packet.manufacturer_data_list())) {
+    auto data = *packet.manufacturer_data_list();
+    if (is_scan_response && has_items(merged.manufacturer_data_list())) {
+      const auto value = [](const flutter::EncodableValue &record) {
+        return std::any_cast<const UniversalManufacturerData &>(
+            std::get<flutter::CustomEncodableValue>(record));
+      };
+      for (const auto &record : *merged.manufacturer_data_list()) {
+        if (std::none_of(data.begin(), data.end(), [&](const auto &entry) {
+              return value(entry) == value(record);
+            })) {
+          data.push_back(record);
+        }
+      }
+    }
+    merged.set_manufacturer_data_list(data);
+  }
 }
 
 // Requires scan_mutex_. Filters the result and queues it for Flutter.
 void UniversalBlePlugin::ReportScanResultLocked(
     UniversalBleScanResult scan_result) {
-  const auto known = known_devices_.find(scan_result.device_id());
-  if (known != known_devices_.end() || pairing_state_known_)
-    scan_result.set_is_paired(known != known_devices_.end() &&
-                              known->second.is_paired);
-  if (scan_result.name() == nullptr || scan_result.name()->empty()) {
-    auto &fallback = scan_records_.at(scan_result.device_id()).fallback_name;
-    if (known != known_devices_.end() && !known->second.name.empty()) {
-      fallback = known->second.name;
-    }
-    if (!fallback.empty()) {
-      scan_result.set_name(fallback);
-    }
-  }
   if (filterDevice(scan_filter_, scan_result)) {
     const auto timestamp_microseconds = GetCurrentTimestampMicros();
     scan_result.set_timestamp(timestamp_microseconds / 1000);
@@ -330,9 +304,7 @@ fire_and_forget UniversalBlePlugin::ReportHeldScanResultAsync(
           it->second.wait != ScanResponseWait::kHeld)
         co_return;
       const auto *name = it->second.result.name();
-      const auto known = known_devices_.find(device_id);
-      needs_name = (name == nullptr || name->empty()) &&
-                   (known == known_devices_.end() || known->second.name.empty());
+      needs_name = name == nullptr || name->empty();
     }
     std::string name;
     if (needs_name) {
@@ -354,8 +326,9 @@ fire_and_forget UniversalBlePlugin::ReportHeldScanResultAsync(
         it->second.wait != ScanResponseWait::kHeld)
       co_return;
     it->second.wait = ScanResponseWait::kDone;
-    if (!name.empty() && it->second.fallback_name.empty())
-      it->second.fallback_name = std::move(name);
+    const auto *current = it->second.result.name();
+    if (!name.empty() && (current == nullptr || current->empty()))
+      it->second.result.set_name(name);
     ReportScanResultLocked(it->second.result);
   } catch (const PluginGone &) {
   } catch (...) {
@@ -363,58 +336,59 @@ fire_and_forget UniversalBlePlugin::ReportHeldScanResultAsync(
   }
 }
 
-// One LE endpoint watcher per scan supplies remembered names and pairing
-// state for paired and unpaired devices. Match its events to advertisements
-// by address and republish when Windows learns new metadata.
+// Scan results report whether a device is paired, and a paired device that
+// does not advertise a name gets the one Windows knows for it. An
+// advertisement has neither, so the paired LE devices are watched for the
+// length of the scan and matched by address. Devices paired or unpaired
+// during the scan, also outside the app, update the results already
+// reported.
 //
 // The watcher is stopped from the scan's own stop, never from one of its
 // callbacks, and its events carry the scan generation, so events that come
 // after a stop or restart are dropped.
-void UniversalBlePlugin::StartScanDeviceWatcher(
+void UniversalBlePlugin::StartPairedDeviceWatcher(
     const uint64_t scan_generation) {
   try {
     auto watcher = DeviceInformation::CreateWatcher(
-        L"System.Devices.Aep.ProtocolId:=\"{bb7bb05e-5972-42b5-94fc-76eaa7084d49}\"",
-        {device_address_key, device_paired_key},
-        DeviceInformationKind::AssociationEndpoint);
-    scan_device_added_token_ = watcher.Added(Guarded(
+        BluetoothLEDevice::GetDeviceSelectorFromPairingState(true),
+        {device_address_key});
+    paired_added_token_ = watcher.Added(Guarded(
         [this, scan_generation](const DeviceWatcher &,
                                 const DeviceInformation &device) {
-          ScanDeviceAdded(scan_generation, device);
+          PairedDeviceAdded(scan_generation, device);
         }));
-    scan_device_updated_token_ = watcher.Updated(Guarded(
+    // Windows requires an Updated handler. Pairing changes arrive as Added
+    // and Removed, as the selector matches paired devices only.
+    paired_updated_token_ = watcher.Updated(
+        [](const DeviceWatcher &, const DeviceInformationUpdate &) {});
+    paired_removed_token_ = watcher.Removed(Guarded(
         [this, scan_generation](const DeviceWatcher &,
                                 const DeviceInformationUpdate &update) {
-          ScanDeviceUpdated(scan_generation, update);
+          PairedDeviceRemoved(scan_generation, to_string(update.Id()));
         }));
-    scan_device_removed_token_ = watcher.Removed(Guarded(
-        [this, scan_generation](const DeviceWatcher &,
-                                const DeviceInformationUpdate &update) {
-          ScanDeviceRemoved(scan_generation, to_string(update.Id()));
-        }));
-    scan_device_completed_token_ = watcher.EnumerationCompleted(Guarded(
+    paired_completed_token_ = watcher.EnumerationCompleted(Guarded(
         [this, scan_generation](const DeviceWatcher &, const IInspectable &) {
-          ScanDevicesEnumerated(scan_generation);
+          PairedDevicesEnumerated(scan_generation);
         }));
     watcher.Start();
-    scan_device_watcher_ = watcher;
+    paired_watcher_ = watcher;
   } catch (...) {
     // Best effort: without the watcher, scan results leave pairing unset.
-    LogCurrentException("StartScanDeviceWatcher");
+    LogCurrentException("StartPairedDeviceWatcher");
   }
 }
 
-void UniversalBlePlugin::StopScanDeviceWatcher() noexcept {
-  if (!scan_device_watcher_)
+void UniversalBlePlugin::StopPairedDeviceWatcher() noexcept {
+  if (!paired_watcher_)
     return;
-  const auto watcher = std::exchange(scan_device_watcher_, nullptr);
-  Attempt("Unregister scan device handlers", [&] {
-    watcher.Added(scan_device_added_token_);
-    watcher.Updated(scan_device_updated_token_);
-    watcher.Removed(scan_device_removed_token_);
-    watcher.EnumerationCompleted(scan_device_completed_token_);
+  const auto watcher = std::exchange(paired_watcher_, nullptr);
+  Attempt("Unregister paired-device handlers", [&] {
+    watcher.Added(paired_added_token_);
+    watcher.Updated(paired_updated_token_);
+    watcher.Removed(paired_removed_token_);
+    watcher.EnumerationCompleted(paired_completed_token_);
   });
-  Attempt("Stop scan device watcher", [&] {
+  Attempt("Stop paired-device watcher", [&] {
     const auto status = watcher.Status();
     if (status == DeviceWatcherStatus::Started ||
         status == DeviceWatcherStatus::EnumerationCompleted) {
@@ -423,14 +397,14 @@ void UniversalBlePlugin::StopScanDeviceWatcher() noexcept {
   });
 }
 
-void UniversalBlePlugin::ScanDeviceAdded(const uint64_t scan_generation,
+void UniversalBlePlugin::PairedDeviceAdded(const uint64_t scan_generation,
                                            const DeviceInformation &device) {
   try {
     const auto properties = device.Properties();
     if (!properties.HasKey(device_address_key))
       return;
     const auto address = lookup_i_property_value(
-        properties, device_address_key, "DeviceAddress", "ScanDeviceAdded");
+        properties, device_address_key, "DeviceAddress", "PairedDeviceAdded");
     if (!address)
       return;
     const auto device_id = to_lower_case(to_string(address.GetString()));
@@ -438,64 +412,35 @@ void UniversalBlePlugin::ScanDeviceAdded(const uint64_t scan_generation,
     if (scan_generation != scan_generation_)
       return;
     known_devices_.insert_or_assign(
-        device_id, KnownDevice{device, ScanDeviceIsPaired(device),
-                               to_string(device.Name())});
-    scan_device_ids_.insert_or_assign(to_string(device.Id()), device_id);
+        device_id, KnownDevice{true, to_string(device.Name())});
+    paired_ids_.insert_or_assign(to_string(device.Id()), device_id);
     UpdateScanRecordLocked(device_id);
   } catch (...) {
-    LogCurrentException("ScanDeviceAdded");
+    LogCurrentException("PairedDeviceAdded");
   }
 }
 
-void UniversalBlePlugin::ScanDeviceUpdated(
-    const uint64_t scan_generation, const DeviceInformationUpdate &update) {
-  try {
-    std::lock_guard<std::mutex> lock(scan_mutex_);
-    if (scan_generation != scan_generation_)
-      return;
-    const auto updated_id = update.Id();
-    const auto id = scan_device_ids_.find(to_string(updated_id));
-    if (id == scan_device_ids_.end())
-      return;
-    auto &known = known_devices_.at(id->second);
-    if (known.info.Id() != updated_id)
-      return;
-    known.info.Update(update);
-    const bool paired = ScanDeviceIsPaired(known.info);
-    const auto name = to_string(known.info.Name());
-    if (known.is_paired != paired || known.name != name) {
-      known.is_paired = paired;
-      known.name = name;
-      UpdateScanRecordLocked(id->second);
-    }
-  } catch (...) {
-    LogCurrentException("ScanDeviceUpdated");
-  }
-}
-
-void UniversalBlePlugin::ScanDeviceRemoved(const uint64_t scan_generation,
+void UniversalBlePlugin::PairedDeviceRemoved(const uint64_t scan_generation,
                                              const std::string &id) {
   try {
     std::lock_guard<std::mutex> lock(scan_mutex_);
     if (scan_generation != scan_generation_)
       return;
-    const auto it = scan_device_ids_.find(id);
-    if (it == scan_device_ids_.end())
+    const auto it = paired_ids_.find(id);
+    if (it == paired_ids_.end())
       return;
     const auto device_id = it->second;
-    scan_device_ids_.erase(it);
-    const auto known = known_devices_.find(device_id);
-    if (known != known_devices_.end() && to_string(known->second.info.Id()) == id) {
-      known_devices_.erase(known);
-      UpdateScanRecordLocked(device_id);
-    }
+    paired_ids_.erase(it);
+    known_devices_.erase(device_id);
+    UpdateScanRecordLocked(device_id);
   } catch (...) {
-    LogCurrentException("ScanDeviceRemoved");
+    LogCurrentException("PairedDeviceRemoved");
   }
 }
 
-// Once enumeration finishes, an advertised address absent from it is unpaired.
-void UniversalBlePlugin::ScanDevicesEnumerated(
+// Once the paired devices are listed, a device missing from them is known
+// to be unpaired.
+void UniversalBlePlugin::PairedDevicesEnumerated(
     const uint64_t scan_generation) {
   try {
     std::lock_guard<std::mutex> lock(scan_mutex_);
@@ -506,7 +451,7 @@ void UniversalBlePlugin::ScanDevicesEnumerated(
       UpdateScanRecordLocked(device_id);
     }
   } catch (...) {
-    LogCurrentException("ScanDevicesEnumerated");
+    LogCurrentException("PairedDevicesEnumerated");
   }
 }
 
@@ -514,9 +459,33 @@ void UniversalBlePlugin::ScanDevicesEnumerated(
 // knows about it changed it, unless the result is still held.
 void UniversalBlePlugin::UpdateScanRecordLocked(const std::string &device_id) {
   const auto it = scan_records_.find(device_id);
-  if (it != scan_records_.end() && it->second.wait != ScanResponseWait::kHeld) {
+  if (it != scan_records_.end() && ApplyKnownDeviceLocked(it->second.result) &&
+      it->second.wait != ScanResponseWait::kHeld) {
     ReportScanResultLocked(it->second.result);
   }
+}
+
+// Requires scan_mutex_. Sets the pairing state and, when the result
+// has no name, the name Windows knows. Returns whether anything changed.
+bool UniversalBlePlugin::ApplyKnownDeviceLocked(
+    UniversalBleScanResult &scan_result) const {
+  bool changed = false;
+  const auto known = known_devices_.find(scan_result.device_id());
+  if (known != known_devices_.end() || pairing_state_known_) {
+    const bool paired =
+        known != known_devices_.end() && known->second.is_paired;
+    if (scan_result.is_paired() == nullptr ||
+        *scan_result.is_paired() != paired) {
+      scan_result.set_is_paired(paired);
+      changed = true;
+    }
+  }
+  if (known != known_devices_.end() && !known->second.name.empty() &&
+      (scan_result.name() == nullptr || scan_result.name()->empty())) {
+    scan_result.set_name(known->second.name);
+    changed = true;
+  }
+  return changed;
 }
 
 /// Advertisement received from advertisementWatcher
@@ -633,6 +602,10 @@ void UniversalBlePlugin::BluetoothLeWatcherReceived(
     // scan, as in Microsoft's discovery sample.
     if (sender != scan_watcher_)
       return;
+    // Pairing state and a fallback name come from the paired devices, listed
+    // when the scan started. Until that list is in, the pairing state is
+    // unknown and is left unset.
+    ApplyKnownDeviceLocked(universal_scan_result);
     PushScanResultLocked(universal_scan_result, connectable, is_scan_response,
                          expects_scan_response);
   } catch (...) {

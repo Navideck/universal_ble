@@ -2512,9 +2512,7 @@ protocol UniversalBleCallbackChannelProtocol {
   /// mapped on the native side from `CBError.Code` (Apple) or the GATT
   /// `status` (Android). [nativeErrorCode] is that raw platform value.
   /// Both are `null` when there is no error or the platform has no code.
-  /// [connectPending] marks a link loss while an explicit connect is still
-  /// in progress.
-  func onConnectionChanged(deviceId deviceIdArg: String, connected connectedArg: Bool, error errorArg: String?, errorCode errorCodeArg: UniversalBleErrorCode?, nativeErrorCode nativeErrorCodeArg: Int64?, connectPending connectPendingArg: Bool?, completion: @escaping (Result<Void, PigeonError>) -> Void)
+  func onConnectionChanged(deviceId deviceIdArg: String, connected connectedArg: Bool, error errorArg: String?, errorCode errorCodeArg: UniversalBleErrorCode?, nativeErrorCode nativeErrorCodeArg: Int64?, completion: @escaping (Result<Void, PigeonError>) -> Void)
   func onConnectionParametersUpdated(update updateArg: BleConnectionParametersChange, completion: @escaping (Result<Void, PigeonError>) -> Void)
 }
 class UniversalBleCallbackChannel: UniversalBleCallbackChannelProtocol {
@@ -2613,12 +2611,10 @@ class UniversalBleCallbackChannel: UniversalBleCallbackChannelProtocol {
   /// mapped on the native side from `CBError.Code` (Apple) or the GATT
   /// `status` (Android). [nativeErrorCode] is that raw platform value.
   /// Both are `null` when there is no error or the platform has no code.
-  /// [connectPending] marks a link loss while an explicit connect is still
-  /// in progress.
-  func onConnectionChanged(deviceId deviceIdArg: String, connected connectedArg: Bool, error errorArg: String?, errorCode errorCodeArg: UniversalBleErrorCode?, nativeErrorCode nativeErrorCodeArg: Int64?, connectPending connectPendingArg: Bool?, completion: @escaping (Result<Void, PigeonError>) -> Void) {
+  func onConnectionChanged(deviceId deviceIdArg: String, connected connectedArg: Bool, error errorArg: String?, errorCode errorCodeArg: UniversalBleErrorCode?, nativeErrorCode nativeErrorCodeArg: Int64?, completion: @escaping (Result<Void, PigeonError>) -> Void) {
     let channelName: String = "dev.flutter.pigeon.universal_ble.UniversalBleCallbackChannel.onConnectionChanged\(messageChannelSuffix)"
     let channel = FlutterBasicMessageChannel(name: channelName, binaryMessenger: binaryMessenger, codec: codec)
-    channel.sendMessage([deviceIdArg, connectedArg, errorArg, errorCodeArg, nativeErrorCodeArg, connectPendingArg] as [Any?]) { response in
+    channel.sendMessage([deviceIdArg, connectedArg, errorArg, errorCodeArg, nativeErrorCodeArg] as [Any?]) { response in
       guard let listResponse = response as? [Any?] else {
         completion(.failure(createConnectionError(withChannelName: channelName)))
         return
