@@ -5,6 +5,26 @@ import 'universal_ble_test_mock.dart';
 
 class _MockPlatform extends UniversalBlePlatformMock {}
 
+/// Reports a failed connection attempt the way Apple and Android do: as a
+/// disconnected change, without failing the `connect` call itself.
+class _FailedConnectPlatform extends UniversalBlePlatformMock {
+  _FailedConnectPlatform(this.error, this.errorCode, this.nativeErrorCode);
+
+  final String error;
+  final UniversalBleErrorCode? errorCode;
+  final int? nativeErrorCode;
+
+  @override
+  Future<void> connect(
+    String deviceId, {
+    bool autoConnect = false,
+    Duration? connectionTimeout,
+    ConnectionPlatformConfig? platformConfig,
+  }) async {
+    updateConnection(deviceId, false, error, errorCode, nativeErrorCode);
+  }
+}
+
 void main() {
   const deviceId = 'AA:BB:CC:DD:EE:FF';
 
@@ -67,5 +87,59 @@ void main() {
     platform.updateConnection(deviceId.toLowerCase(), false, 'x',
         UniversalBleErrorCode.connectionTimeout, 147);
     expect((await event).nativeErrorCode, 147);
+  });
+
+  group('connect fails with the change that failed it', () {
+    Future<void> expectConnectThrows(
+      _FailedConnectPlatform platform,
+      UniversalBleErrorCode code,
+    ) {
+      UniversalBle.setInstance(platform);
+      return expectLater(
+        UniversalBle.connect(deviceId, timeout: const Duration(seconds: 2)),
+        throwsA(
+          isA<ConnectionException>()
+              .having((e) => e.code, 'code', code)
+              .having((e) => e.message, 'message', platform.error)
+              .having(
+                (e) => e.details,
+                'details',
+                isA<BleConnectionChange>()
+                    .having(
+                        (c) => c.deviceId, 'deviceId', deviceId.toLowerCase())
+                    .having((c) => c.errorCode, 'errorCode', platform.errorCode)
+                    .having((c) => c.nativeErrorCode, 'nativeErrorCode',
+                        platform.nativeErrorCode),
+              ),
+        ),
+      );
+    }
+
+    test('keeps the unified code and the native code', () async {
+      // Android's report of a failed attempt with GATT_ERROR (133).
+      await expectConnectThrows(
+        _FailedConnectPlatform(
+            'Unknown Error 133', UniversalBleErrorCode.connectionFailed, 133),
+        UniversalBleErrorCode.connectionFailed,
+      );
+    });
+
+    test('keeps the native code of an unclassified failure', () async {
+      // Apple's didFailToConnect with CBError.peerRemovedPairingInformation.
+      await expectConnectThrows(
+        _FailedConnectPlatform('Peer removed pairing information',
+            UniversalBleErrorCode.unknownError, 14),
+        UniversalBleErrorCode.unknownError,
+      );
+    });
+
+    test('parses the message when the platform reports no code', () async {
+      // Windows reports the message only.
+      await expectConnectThrows(
+        _FailedConnectPlatform(
+            'Failed to get services: Unreachable', null, null),
+        UniversalBleErrorCode.connectionFailed,
+      );
+    });
   });
 }
