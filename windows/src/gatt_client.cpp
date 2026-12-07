@@ -12,7 +12,7 @@ void UniversalBlePlugin::DiscoverServices(
     const DiscoverServicesPlatformConfig * /*platform_config*/,
     std::function<void(ErrorOr<flutter::EncodableList> reply)> result) {
   // No GATT cache control on WinRT; platform_config is ignored.
-  DiscoverServicesAsync(device_id, with_descriptors, result);
+  DiscoverServicesAsync(device_id, with_descriptors, std::move(result));
 }
 
 void UniversalBlePlugin::SetNotifiable(
@@ -21,8 +21,8 @@ void UniversalBlePlugin::SetNotifiable(
     const BleInputProperty &ble_input_property,
     std::function<void(std::optional<FlutterError> reply)> result) {
   SetNotifiableAsync(device_id, service, characteristic, ble_input_property,
-                     result);
-};
+                     std::move(result));
+}
 
 void UniversalBlePlugin::ReadValue(
     const std::string &device_id, const std::string &service,
@@ -302,7 +302,7 @@ fire_and_forget UniversalBlePlugin::RefreshSubscriptionsAsync(
     BluetoothLEDevice device{nullptr};
     uint64_t services_changes = 0;
     {
-      std::lock_guard<std::mutex> lock(connections_mutex_);
+      std::lock_guard lock(connections_mutex_);
       if (connection->closed.load())
         co_return;
       device = connection->objects.device;
@@ -344,7 +344,7 @@ fire_and_forget UniversalBlePlugin::RefreshSubscriptionsAsync(
         std::optional<event_token> stale_token;
         bool superseded = false;
         {
-          std::lock_guard<std::mutex> lock(connections_mutex_);
+          std::lock_guard lock(connections_mutex_);
           auto &subscriptions = connection->objects.subscriptions;
           const auto it = subscriptions.find(key);
           superseded = connection->closed.load() ||
@@ -551,7 +551,7 @@ fire_and_forget UniversalBlePlugin::SetNotifiableAsync(
     if (operation == 0)
       return;
     Attempt("SET_NOTIFY roll back", [&] {
-      std::lock_guard<std::mutex> lock(connections_mutex_);
+      std::lock_guard lock(connections_mutex_);
       auto &subscriptions = connection->objects.subscriptions;
       const auto it = subscriptions.find(key);
       if (it != subscriptions.end() && it->second.operation == operation) {
@@ -575,7 +575,7 @@ fire_and_forget UniversalBlePlugin::SetNotifiableAsync(
     // may have made the object stale, and is caught once the write is done.
     uint64_t services_changes = 0;
     {
-      std::lock_guard<std::mutex> lock(connections_mutex_);
+      std::lock_guard lock(connections_mutex_);
       services_changes = connection->services_changes;
     }
     gatt_characteristic = CachedForTurn(turn, *connection, key);
@@ -617,7 +617,7 @@ fire_and_forget UniversalBlePlugin::SetNotifiableAsync(
     // while an earlier request is still looking its characteristic up.
     bool subscribed = false;
     {
-      std::lock_guard<std::mutex> lock(connections_mutex_);
+      std::lock_guard lock(connections_mutex_);
       if (connection->closed.load())
         throw ConnectionClosed{};
       auto &subscription = connection->objects.subscriptions[key];
@@ -651,7 +651,7 @@ fire_and_forget UniversalBlePlugin::SetNotifiableAsync(
     std::optional<event_token> unsubscribed_token;
     bool services_changed = false;
     {
-      std::lock_guard<std::mutex> lock(connections_mutex_);
+      std::lock_guard lock(connections_mutex_);
       auto &subscriptions = connection->objects.subscriptions;
       const auto it = subscriptions.find(key);
       if (connection->closed.load() || it == subscriptions.end() ||

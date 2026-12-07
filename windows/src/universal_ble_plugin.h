@@ -1,5 +1,4 @@
-#ifndef FLUTTER_PLUGIN_UNIVERSAL_BLE_PLUGIN_H_
-#define FLUTTER_PLUGIN_UNIVERSAL_BLE_PLUGIN_H_
+#pragma once
 
 #include <flutter/method_channel.h>
 #include <flutter/plugin_registrar_windows.h>
@@ -22,7 +21,7 @@
 #include "helper/universal_enum.h"
 #include "helper/utils.h"
 #include "issue_order.h"
-#include "ui_thread_handler.hpp"
+#include "ui_thread_handler.h"
 #include "scan_filter_matcher.h"
 #include "scan_result_merge.h"
 #include "unleased.h"
@@ -85,28 +84,28 @@ struct ConnectionObjects {
 // without holding the plugin lease.
 class CharacteristicCache {
 public:
-  GattCharacteristic Find(const CharacteristicKey &key) {
-    std::lock_guard<std::mutex> lock(mutex_);
+  [[nodiscard]] GattCharacteristic Find(const CharacteristicKey &key) {
+    std::lock_guard lock(mutex_);
     const auto it = map_.find(key);
     return it == map_.end() ? nullptr : it->second;
   }
   // Names the cache's current contents; Insert compares it.
-  uint64_t Generation() {
-    std::lock_guard<std::mutex> lock(mutex_);
+  [[nodiscard]] uint64_t Generation() {
+    std::lock_guard lock(mutex_);
     return generation_;
   }
   // Keeps `characteristic` unless the cache was cleared since `generation`.
   // The first object kept for a key wins.
   void Insert(uint64_t generation, const CharacteristicKey &key,
               const GattCharacteristic &characteristic) {
-    std::lock_guard<std::mutex> lock(mutex_);
+    std::lock_guard lock(mutex_);
     if (generation == generation_)
       map_.try_emplace(key, characteristic);
   }
   // Empties the cache and hands back its objects for the caller to release
   // off the UI thread.
-  CharacteristicMap Clear() {
-    std::lock_guard<std::mutex> lock(mutex_);
+  [[nodiscard]] CharacteristicMap Clear() {
+    std::lock_guard lock(mutex_);
     ++generation_;
     return std::exchange(map_, {});
   }
@@ -195,7 +194,7 @@ class UniversalBlePlugin : public flutter::Plugin,
 public:
   static void RegisterWithRegistrar(flutter::PluginRegistrarWindows *registrar);
 
-  UniversalBlePlugin(flutter::PluginRegistrarWindows *registrar);
+  explicit UniversalBlePlugin(flutter::PluginRegistrarWindows *registrar);
 
   ~UniversalBlePlugin();
 
@@ -314,12 +313,14 @@ private:
   fire_and_forget ConfirmLinkAsync(std::shared_ptr<Connection> connection,
                                    LinkCheck check);
   // Requires connections_mutex_. 0 when the address has no record.
-  uint64_t CurrentGenerationLocked(uint64_t bluetooth_address) const;
+  [[nodiscard]] uint64_t CurrentGenerationLocked(
+      uint64_t bluetooth_address) const;
   // Requires connections_mutex_. Removes the record and hands back what has
   // to be closed. Takes its own reference: the caller's may be the one in
   // connections_ that this erases.
-  ConnectionObjects TakeLocked(std::shared_ptr<Connection> connection,
-                               AddressCleanupGate::Reservation &reservation);
+  [[nodiscard]] ConnectionObjects
+  TakeLocked(std::shared_ptr<Connection> connection,
+             AddressCleanupGate::Reservation &reservation);
   // Removes `connection`, if it is still current, closes it and reports the
   // failure.
   void FailConnection(const std::shared_ptr<Connection> &connection,
@@ -344,17 +345,18 @@ private:
   // The connected record for `device_id`. Throws kDeviceNotFound when there
   // is none, and kDeviceDisconnected while the record is not connected: an
   // autoConnect link that is down, or an attempt still running.
-  LiveConnection RequireConnected(const std::string &device_id);
+  [[nodiscard]] LiveConnection RequireConnected(const std::string &device_id);
   // RequireConnected, and also throws kDeviceDisconnected when the link is
   // down. The record stays until WinRT reports the drop, so a request
   // submitted in between would otherwise be issued and fail with an
   // unrelated GATT status. A status read that throws counts as connected:
   // the operation itself reports the real error.
-  LiveConnection RequireLive(const std::string &device_id);
+  [[nodiscard]] LiveConnection RequireLive(const std::string &device_id);
   // A place in the connection's request order. Take it on the platform
   // thread, where requests arrive in call order.
-  IssueOrder::Turn TakeIssueTurn(const std::shared_ptr<Connection> &connection);
-  event_token RegisterValueChangedHandler(
+  [[nodiscard]] IssueOrder::Turn
+  TakeIssueTurn(const std::shared_ptr<Connection> &connection);
+  [[nodiscard]] event_token RegisterValueChangedHandler(
       const std::shared_ptr<Connection> &connection,
       const std::string &service_id, const std::string &characteristic_id,
       const GattCharacteristic &characteristic);
@@ -454,8 +456,8 @@ private:
   fire_and_forget PeripheralSubscribedClientsChanged(
       GattLocalCharacteristic local_char, IInspectable args);
   void PeripheralAdvertisementStatusChanged(
-      GattServiceProvider const &sender,
-      GattServiceProviderAdvertisementStatusChangedEventArgs const &args);
+      const GattServiceProvider &sender,
+      const GattServiceProviderAdvertisementStatusChangedEventArgs &args);
   void DisposePeripheralServiceProvider(
       PeripheralGattServiceProviderObject *service_provider_object);
   PeripheralGattCharacteristicObject *FindPeripheralGattCharacteristicObject(
@@ -574,5 +576,3 @@ private:
 };
 
 }  // namespace universal_ble
-
-#endif  // FLUTTER_PLUGIN_UNIVERSAL_BLE_PLUGIN_H_

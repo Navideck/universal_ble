@@ -1,5 +1,4 @@
-#ifndef FLUTTER_PLUGIN_UNIVERSAL_BLE_SCAN_RESULT_MERGE_H_
-#define FLUTTER_PLUGIN_UNIVERSAL_BLE_SCAN_RESULT_MERGE_H_
+#pragma once
 
 #include <optional>
 
@@ -63,5 +62,3 @@ inline ScanResponseStep NextScanResponseWait(ScanResponseWait state,
 }
 
 }  // namespace universal_ble
-
-#endif  // FLUTTER_PLUGIN_UNIVERSAL_BLE_SCAN_RESULT_MERGE_H_

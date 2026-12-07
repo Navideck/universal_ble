@@ -1,15 +1,13 @@
 #include "utils.h"
-#include "../att_error_mapper.h"
-#include "../generated/universal_ble.g.h"
-#include "../enum_parser.h"
 
-#include <iomanip>
-#include <iostream>
-#include <sstream>
-#include <algorithm>
 #include <windows.h>
-#include <stdio.h>
 #include <sdkddkver.h>
+
+#include <cstdio>
+
+#include "../att_error_mapper.h"
+#include "../enum_parser.h"
+#include "../generated/universal_ble.g.h"
 
 #if WDK_NTDDI_VERSION < NTDDI_WIN10_VB
 #error "Windows SDK version before 10.0.19041.0 is not supported"
@@ -17,37 +15,41 @@
 #define WINRT_IMPL_CoGetApartmentType WINRT_CoGetApartmentType
 #endif
 
-#define MAC_ADDRESS_STR_LENGTH (size_t)17
-typedef LONG NTSTATUS, *PNTSTATUS;
-#define STATUS_SUCCESS (0x00000000)
-typedef NTSTATUS(WINAPI *RtlGetVersionPtr)(PRTL_OSVERSIONINFOW);
-
 namespace universal_ble {
+namespace {
+
+// "xx:xx:xx:xx:xx:xx"
+constexpr size_t kMacAddressLength = 17;
+constexpr LONG kStatusSuccess = 0;
+using RtlGetVersionPtr = LONG(WINAPI *)(PRTL_OSVERSIONINFOW);
+
+}  // namespace
 
 std::string mac_address_to_str(uint64_t mac_address) {
-  uint8_t *mac_ptr = (uint8_t *)&mac_address;
-  char mac_str[MAC_ADDRESS_STR_LENGTH + 1] = {0};
-  snprintf(mac_str, MAC_ADDRESS_STR_LENGTH + 1, "%02x:%02x:%02x:%02x:%02x:%02x",
-           mac_ptr[5], mac_ptr[4], mac_ptr[3], mac_ptr[2], mac_ptr[1],
-           mac_ptr[0]);
-  return std::string(mac_str);
+  char mac_str[kMacAddressLength + 1] = {};
+  std::snprintf(mac_str, sizeof(mac_str), "%02x:%02x:%02x:%02x:%02x:%02x",
+                static_cast<unsigned>((mac_address >> 40) & 0xff),
+                static_cast<unsigned>((mac_address >> 32) & 0xff),
+                static_cast<unsigned>((mac_address >> 24) & 0xff),
+                static_cast<unsigned>((mac_address >> 16) & 0xff),
+                static_cast<unsigned>((mac_address >> 8) & 0xff),
+                static_cast<unsigned>(mac_address & 0xff));
+  return mac_str;
 }
 
 uint64_t str_to_mac_address(const std::string &mac_str) {
-  uint64_t mac_address_number = 0;
-  uint8_t *mac_ptr = (uint8_t *)&mac_address_number;
-  sscanf_s(mac_str.c_str(), "%02hhx:%02hhx:%02hhx:%02hhx:%02hhx:%02hhx",
-           &mac_ptr[5], &mac_ptr[4], &mac_ptr[3], &mac_ptr[2], &mac_ptr[1],
-           &mac_ptr[0]);
-  return mac_address_number;
+  const auto address = parse_mac_address(mac_str);
+  if (!address.has_value()) {
+    throw create_flutter_error(UniversalBleErrorCode::kIllegalArgument,
+                               "Invalid deviceId: " + mac_str);
+  }
+  return address.value();
 }
 
-// Throws std::invalid_argument unless `uuid` is a full, dashed UUID.
 guid uuid_to_guid(const std::string &uuid) {
   return guid(std::string_view(uuid));
 }
 
-// Lower-case, dashed, without braces.
 std::string guid_to_uuid(const guid &guid) {
   char chars[36 + 1];
   sprintf_s(
@@ -66,23 +68,11 @@ std::vector<uint8_t> to_bytevc(const IBuffer &buffer) {
   return result;
 }
 
-IBuffer from_bytevc(std::vector<uint8_t> bytes) {
+IBuffer from_bytevc(std::span<const uint8_t> bytes) {
   auto writer = DataWriter();
-  writer.WriteBytes(bytes);
+  writer.WriteBytes(
+      array_view<const uint8_t>(bytes.data(), bytes.data() + bytes.size()));
   return writer.DetachBuffer();
-}
-
-std::string to_hexstring(const std::vector<uint8_t> &bytes) {
-  auto ss = std::stringstream();
-  for (auto b : bytes)
-    ss << std::setw(2) << std::setfill('0') << std::hex << static_cast<int>(b);
-  return ss.str();
-}
-
-bool is_little_endian() {
-  uint16_t number = 0x1;
-  char *numPtr = (char *)&number;
-  return (numPtr[0] == 1);
 }
 
 bool is_windows11_or_greater() {
@@ -99,9 +89,9 @@ bool is_windows11_or_greater() {
     return false;
   }
 
-  RTL_OSVERSIONINFOW rove = {0};
+  RTL_OSVERSIONINFOW rove{};
   rove.dwOSVersionInfoSize = sizeof(rove);
-  if (STATUS_SUCCESS != fx_ptr(&rove)) {
+  if (fx_ptr(&rove) != kStatusSuccess) {
     UniversalBleLogger::LogError("is_windows11_or_greater: RtlGetVersion failed");
     return false;
   }
@@ -166,64 +156,6 @@ FlutterError create_flutter_error_from_gatt_result(
                                 std::to_string(att_error));
   }
   return create_flutter_error_from_gatt_communication_status(status, message);
-}
-
-FlutterError create_flutter_error_from_pairing_status(
-    DevicePairingResultStatus status, const std::string &message) {
-  if (status == DevicePairingResultStatus::Paired) {
-    // Success case - shouldn't normally create an error, but if called, return
-    // unknown
-    return create_flutter_error(UniversalBleErrorCode::kUnknownError, message);
-  }
-
-  UniversalBleErrorCode error_code;
-  switch (status) {
-    case DevicePairingResultStatus::AlreadyPaired:
-      error_code = UniversalBleErrorCode::kAlreadyPaired;
-      break;
-    case DevicePairingResultStatus::ConnectionRejected:
-      error_code = UniversalBleErrorCode::kConnectionRejected;
-      break;
-    case DevicePairingResultStatus::NotPaired:
-      error_code = UniversalBleErrorCode::kNotPaired;
-      break;
-    case DevicePairingResultStatus::NotReadyToPair:
-    case DevicePairingResultStatus::TooManyConnections:
-    case DevicePairingResultStatus::HardwareFailure:
-    case DevicePairingResultStatus::NoSupportedProfiles:
-    case DevicePairingResultStatus::InvalidCeremonyData:
-    case DevicePairingResultStatus::RequiredHandlerNotRegistered:
-    case DevicePairingResultStatus::RejectedByHandler:
-    case DevicePairingResultStatus::RemoteDeviceHasAssociation:
-      error_code = UniversalBleErrorCode::kPairingFailed;
-      break;
-    case DevicePairingResultStatus::AuthenticationTimeout:
-    case DevicePairingResultStatus::AuthenticationNotAllowed:
-    case DevicePairingResultStatus::AuthenticationFailure:
-      error_code = UniversalBleErrorCode::kAuthenticationFailure;
-      break;
-    case DevicePairingResultStatus::ProtectionLevelCouldNotBeMet:
-      error_code = UniversalBleErrorCode::kProtectionLevelNotMet;
-      break;
-    case DevicePairingResultStatus::AccessDenied:
-      error_code = UniversalBleErrorCode::kAccessDenied;
-      break;
-    case DevicePairingResultStatus::PairingCanceled:
-      error_code = UniversalBleErrorCode::kPairingCancelled;
-      break;
-    case DevicePairingResultStatus::OperationAlreadyInProgress:
-      error_code = UniversalBleErrorCode::kOperationInProgress;
-      break;
-    default:
-      error_code = UniversalBleErrorCode::kPairingFailed;
-      break;
-  }
-
-  auto error_message = device_pairing_result_to_string(status);
-  std::string final_message = message.empty() && error_message.has_value()
-                                  ? error_message.value()
-                                  : message;
-  return create_flutter_error(error_code, final_message);
 }
 
 FlutterError create_flutter_error_from_unpairing_status(

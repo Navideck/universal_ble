@@ -7,7 +7,7 @@
 namespace universal_ble {
 
 ErrorOr<PeripheralAdvertisingState> UniversalBlePlugin::GetAdvertisingState() {
-  std::lock_guard<std::mutex> lock(peripheral_mutex_);
+  std::lock_guard lock(peripheral_mutex_);
   if (advertisement_publisher_) {
     switch (advertisement_publisher_.Status()) {
       case BluetoothLEAdvertisementPublisherStatus::Started:
@@ -59,10 +59,10 @@ fire_and_forget UniversalBlePlugin::LoadPeripheralSupportAsync() {
 }
 
 std::optional<FlutterError> UniversalBlePlugin::StopAdvertising() {
-  std::lock_guard<std::mutex> lock(peripheral_mutex_);
+  std::lock_guard lock(peripheral_mutex_);
   DisposeAdvertisementPublisher();
   peripheral_advertising_targets_lc_.clear();
-  for (auto const &[key, provider] : peripheral_service_provider_map_) {
+  for (const auto &[key, provider] : peripheral_service_provider_map_) {
     try {
       provider->obj.StopAdvertising();
     } catch (...) {
@@ -78,9 +78,13 @@ std::optional<FlutterError> UniversalBlePlugin::StopAdvertising() {
 std::optional<FlutterError> UniversalBlePlugin::AddService(
     const PeripheralService &service) {
   for (const auto &encoded : service.characteristics()) {
-    const auto characteristic = std::any_cast<PeripheralCharacteristic>(
-        std::get<flutter::CustomEncodableValue>(encoded));
-    if (characteristic.instance_id() != nullptr) {
+    const auto *characteristic =
+        custom_value_if<PeripheralCharacteristic>(encoded);
+    if (characteristic == nullptr) {
+      return FlutterError("invalid-arguments", "Malformed characteristic",
+                          nullptr);
+    }
+    if (characteristic->instance_id() != nullptr) {
       return FlutterError("not-supported",
                           "Windows does not support characteristic instance IDs",
                           nullptr);
@@ -92,7 +96,7 @@ std::optional<FlutterError> UniversalBlePlugin::AddService(
 
 std::optional<FlutterError> UniversalBlePlugin::RemoveService(
     const std::string &service_id) {
-  std::lock_guard<std::mutex> lock(peripheral_mutex_);
+  std::lock_guard lock(peripheral_mutex_);
   const std::string service_id_lc = to_lower_case(service_id);
   peripheral_advertising_targets_lc_.erase(
       std::remove(peripheral_advertising_targets_lc_.begin(),
@@ -110,8 +114,8 @@ std::optional<FlutterError> UniversalBlePlugin::RemoveService(
 }
 
 std::optional<FlutterError> UniversalBlePlugin::ClearServices() {
-  std::lock_guard<std::mutex> lock(peripheral_mutex_);
-  for (auto const &[_, gatt_service_object] :
+  std::lock_guard lock(peripheral_mutex_);
+  for (const auto &[_, gatt_service_object] :
        peripheral_service_provider_map_) {
     DisposePeripheralServiceProvider(gatt_service_object.get());
   }
@@ -121,9 +125,9 @@ std::optional<FlutterError> UniversalBlePlugin::ClearServices() {
 }
 
 ErrorOr<flutter::EncodableList> UniversalBlePlugin::GetServices() {
-  std::lock_guard<std::mutex> lock(peripheral_mutex_);
+  std::lock_guard lock(peripheral_mutex_);
   flutter::EncodableList services;
-  for (auto const &[key, _] : peripheral_service_provider_map_) {
+  for (const auto &[key, _] : peripheral_service_provider_map_) {
     services.emplace_back(key);
   }
   return services;
@@ -136,7 +140,7 @@ ErrorOr<flutter::EncodableList> UniversalBlePlugin::GetSubscribedClients(
                         "Windows does not support characteristic instance IDs",
                         nullptr);
   }
-  std::lock_guard<std::mutex> lock(peripheral_mutex_);
+  std::lock_guard lock(peripheral_mutex_);
   flutter::EncodableList out;
   auto *char_obj = FindPeripheralGattCharacteristicObject(characteristic_id);
   if (char_obj == nullptr || char_obj->obj == nullptr) {
@@ -154,22 +158,19 @@ ErrorOr<flutter::EncodableList> UniversalBlePlugin::GetSubscribedClients(
   return out;
 }
 
-std::optional<FlutterError> UniversalBlePlugin::ClearPendingNotifications(const std::string *device_id) {
+std::optional<FlutterError> UniversalBlePlugin::ClearPendingNotifications(
+    const std::string * /*device_id*/) {
   // Each update goes straight to Windows; the plugin keeps no notification
   // queue to clear.
-  (void)device_id;
   return std::nullopt;
 }
 
 ErrorOr<std::optional<int64_t>> UniversalBlePlugin::GetMaximumNotifyLength(
     const std::string &device_id) {
-  std::lock_guard<std::mutex> lock(peripheral_mutex_);
-  for (auto const &[service_id, service_provider] :
-       peripheral_service_provider_map_) {
-    (void)service_id;
-    for (auto const &[characteristic_id, characteristic_object] :
-         service_provider->characteristics) {
-      (void)characteristic_id;
+  std::lock_guard lock(peripheral_mutex_);
+  for (const auto &[_, service_provider] : peripheral_service_provider_map_) {
+    for (const auto &entry : service_provider->characteristics) {
+      const auto &characteristic_object = entry.second;
       try {
         auto clients = characteristic_object->obj.SubscribedClients();
         for (uint32_t i = 0; i < clients.Size(); ++i) {
@@ -193,8 +194,8 @@ ErrorOr<std::optional<int64_t>> UniversalBlePlugin::GetMaximumNotifyLength(
 std::optional<FlutterError> UniversalBlePlugin::StartAdvertising(
     const flutter::EncodableList &services, const std::string *local_name,
     const int64_t *timeout, const UniversalManufacturerData *manufacturer_data,
-    const PeripheralPlatformConfig *platform_config) {
-  std::lock_guard<std::mutex> lock(peripheral_mutex_);
+    const PeripheralPlatformConfig * /*platform_config*/) {
+  std::lock_guard lock(peripheral_mutex_);
   if (local_name != nullptr) {
     return FlutterError("not-supported",
                         "Windows cannot advertise a local name");
@@ -242,7 +243,7 @@ std::optional<FlutterError> UniversalBlePlugin::StartAdvertising(
             const auto status = args.Status();
             const auto error = args.Error();
             ui_thread_handler_.Post([this, publisher, status, error] {
-              std::lock_guard<std::mutex> lock(peripheral_mutex_);
+              std::lock_guard lock(peripheral_mutex_);
               // A queued callback from a replaced/stopped publisher is stale.
               if (publisher != advertisement_publisher_)
                 return;
@@ -269,7 +270,11 @@ std::optional<FlutterError> UniversalBlePlugin::StartAdvertising(
     std::vector<std::string> selected_services_lc;
     selected_services_lc.reserve(services.size());
     for (const auto &service_encoded : services) {
-      const auto &service_id = std::get<std::string>(service_encoded);
+      const auto *service_id_ptr = std::get_if<std::string>(&service_encoded);
+      if (service_id_ptr == nullptr) {
+        return FlutterError("invalid-arguments", "Malformed service UUID");
+      }
+      const auto &service_id = *service_id_ptr;
       const auto service_id_lc = to_lower_case(service_id);
       selected_services_lc.push_back(service_id_lc);
       if (peripheral_service_provider_map_.count(service_id_lc) == 0) {
@@ -286,7 +291,7 @@ std::optional<FlutterError> UniversalBlePlugin::StartAdvertising(
     params.IsDiscoverable(true);
     params.IsConnectable(true);
     DisposeAdvertisementPublisher();
-    for (auto const &[key, provider] : peripheral_service_provider_map_) {
+    for (const auto &[key, provider] : peripheral_service_provider_map_) {
       const bool should_start =
           selected_services_lc.empty() ||
           std::find(selected_services_lc.begin(), selected_services_lc.end(),
@@ -344,7 +349,7 @@ void UniversalBlePlugin::UpdateCharacteristic(
   GattLocalCharacteristic local_char = nullptr;
   IBuffer buffer = nullptr;
   {
-    std::lock_guard<std::mutex> lock(peripheral_mutex_);
+    std::lock_guard lock(peripheral_mutex_);
     if (device_id != nullptr) {
       result(FlutterError("not-supported",
                           "Windows does not support targeting a specific "
@@ -497,16 +502,20 @@ fire_and_forget UniversalBlePlugin::PeripheralAddServiceAsync(
     provider->obj = provider_result.ServiceProvider();
 
     for (const auto &characteristic_encoded : service.characteristics()) {
-      const auto characteristic = std::any_cast<PeripheralCharacteristic>(
-          std::get<flutter::CustomEncodableValue>(characteristic_encoded));
+      // AddService checked that every entry is a characteristic.
+      const auto *characteristic_ptr =
+          custom_value_if<PeripheralCharacteristic>(characteristic_encoded);
+      if (characteristic_ptr == nullptr)
+        throw std::runtime_error("Malformed characteristic");
+      const auto &characteristic = *characteristic_ptr;
       GattLocalCharacteristicParameters parameters;
       for (const auto &property_encoded : characteristic.properties()) {
-        parameters.CharacteristicProperties(
-            parameters.CharacteristicProperties() |
-            ToPeripheralGattCharacteristicProperties(
-                std::any_cast<CharacteristicProperty>(
-                    std::get<flutter::CustomEncodableValue>(
-                        property_encoded))));
+        if (const auto *property =
+                custom_value_if<CharacteristicProperty>(property_encoded)) {
+          parameters.CharacteristicProperties(
+              parameters.CharacteristicProperties() |
+              ToPeripheralGattCharacteristicProperties(*property));
+        }
       }
       ApplyPeripheralPermissions(characteristic.permissions(), parameters);
       if (characteristic.value() != nullptr) {
@@ -526,8 +535,11 @@ fire_and_forget UniversalBlePlugin::PeripheralAddServiceAsync(
 
       if (characteristic.descriptors() != nullptr) {
         for (const auto &descriptor_encoded : *characteristic.descriptors()) {
-          const auto descriptor = std::any_cast<PeripheralDescriptor>(
-              std::get<flutter::CustomEncodableValue>(descriptor_encoded));
+          const auto *descriptor_ptr =
+              custom_value_if<PeripheralDescriptor>(descriptor_encoded);
+          if (descriptor_ptr == nullptr)
+            throw std::runtime_error("Malformed descriptor");
+          const auto &descriptor = *descriptor_ptr;
           GattLocalDescriptorParameters descriptor_parameters;
           if (descriptor.permissions() != nullptr) {
             ApplyPeripheralPermissions(*descriptor.permissions(),
@@ -586,7 +598,7 @@ fire_and_forget UniversalBlePlugin::PeripheralAddServiceAsync(
               PeripheralAdvertisementStatusChanged(sender, args);
             }));
     {
-      std::lock_guard<std::mutex> lock(peripheral_mutex_);
+      std::lock_guard lock(peripheral_mutex_);
       const auto key = guid_to_uuid(provider->obj.Service().Uuid());
       const auto existing = peripheral_service_provider_map_.find(key);
       if (existing != peripheral_service_provider_map_.end()) {
@@ -625,7 +637,7 @@ fire_and_forget UniversalBlePlugin::PeripheralSubscribedClientsChanged(
   IVectorView<GattSubscribedClient> current_clients = nullptr;
   IVectorView<GattSubscribedClient> old_clients = nullptr;
   {
-    std::lock_guard<std::mutex> lock(peripheral_mutex_);
+    std::lock_guard lock(peripheral_mutex_);
     auto *characteristic_object =
         FindPeripheralGattCharacteristicObject(characteristic_id);
     if (characteristic_object == nullptr) {
@@ -708,12 +720,12 @@ fire_and_forget UniversalBlePlugin::PeripheralReadRequestedAsync(
     co_return;
   auto deferral = args.GetDeferral();
   try {
-    std::string characteristicId = guid_to_uuid(local_char.Uuid());
+    std::string characteristic_id = guid_to_uuid(local_char.Uuid());
     auto value_holder = std::make_shared<std::vector<uint8_t>>();
     std::vector<uint8_t> *value_arg = nullptr;
-    IBuffer charValue = local_char.StaticValue();
-    if (charValue != nullptr) {
-      *value_holder = to_bytevc(charValue);
+    IBuffer static_value = local_char.StaticValue();
+    if (static_value != nullptr) {
+      *value_holder = to_bytevc(static_value);
       value_arg = value_holder.get();
     }
     // PluginGone completes the deferral below.
@@ -728,10 +740,10 @@ fire_and_forget UniversalBlePlugin::PeripheralReadRequestedAsync(
         ParsePeripheralBluetoothClientId(args.Session().DeviceId().Id());
     const int64_t offset = request.Offset();
     PostPeripheralReport(
-        [device_id, characteristicId, offset, value_arg, value_holder, deferral,
+        [device_id, characteristic_id, offset, value_arg, value_holder, deferral,
          request](UniversalBlePeripheralCallback *peripheral_channel) {
           peripheral_channel->OnReadRequest(
-              device_id, characteristicId, nullptr, offset, value_arg,
+              device_id, characteristic_id, nullptr, offset, value_arg,
               // SuccessCallback
               // Responding throws when the request was cancelled or timed
               // out meanwhile. The deferral is completed either way.
@@ -749,7 +761,7 @@ fire_and_forget UniversalBlePlugin::PeripheralReadRequestedAsync(
                 deferral.Complete();
               },
               // ErrorCallback
-              [request, deferral](const FlutterError &error) {
+              [request, deferral](const FlutterError &) {
                 Attempt("PERIPHERAL_READ_REQ error response",
                         [&] { request.RespondWithProtocolError(0x0E); });
                 deferral.Complete();
@@ -761,14 +773,14 @@ fire_and_forget UniversalBlePlugin::PeripheralReadRequestedAsync(
 }
 
 fire_and_forget UniversalBlePlugin::PeripheralWriteRequestedAsync(
-    GattLocalCharacteristic localChar,
+    GattLocalCharacteristic local_char,
     GattWriteRequestedEventArgs args) {
   ScopedLease plugin(callback_operations_);
   if (!plugin.Acquire())
     co_return;
   auto deferral = args.GetDeferral();
   try {
-    std::string characteristicId = guid_to_uuid(localChar.Uuid());
+    std::string characteristic_id = guid_to_uuid(local_char.Uuid());
 
     // PluginGone completes the deferral below.
     GattWriteRequest request = co_await Unleased(plugin, args.GetRequestAsync());
@@ -777,7 +789,7 @@ fire_and_forget UniversalBlePlugin::PeripheralWriteRequestedAsync(
       co_return;
     }
 
-    std::string deviceId =
+    std::string device_id =
         ParsePeripheralBluetoothClientId(args.Session().DeviceId().Id());
 
     // Each property is read on its own, so one failing read still lets the
@@ -796,21 +808,21 @@ fire_and_forget UniversalBlePlugin::PeripheralWriteRequestedAsync(
     });
 
     PostPeripheralReport(
-        [characteristicId, offset, value_holder, request, deferral, deviceId,
+        [characteristic_id, offset, value_holder, request, deferral, device_id,
          with_response](UniversalBlePeripheralCallback *peripheral_channel) {
           peripheral_channel->OnWriteRequest(
-              deviceId, characteristicId, nullptr, offset, value_holder.get(),
+              device_id, characteristic_id, nullptr, offset, value_holder.get(),
               // A write without response takes no answer. Responding throws
               // when the request was cancelled meanwhile; the deferral is
               // completed either way.
               [deferral, request,
-               with_response](const PeripheralWriteRequestResult *writeResult) {
+               with_response](const PeripheralWriteRequestResult *write_result) {
                 if (with_response) {
                   Attempt("PERIPHERAL_WRITE_REQ response", [&] {
-                    if (writeResult != nullptr &&
-                        writeResult->status() != nullptr) {
+                    if (write_result != nullptr &&
+                        write_result->status() != nullptr) {
                       request.RespondWithProtocolError(
-                          ToGattProtocolError(*writeResult->status()));
+                          ToGattProtocolError(*write_result->status()));
                     } else {
                       request.Respond();
                     }
@@ -835,8 +847,8 @@ fire_and_forget UniversalBlePlugin::PeripheralWriteRequestedAsync(
 }
 
 void UniversalBlePlugin::PeripheralAdvertisementStatusChanged(
-    GattServiceProvider const &sender,
-    GattServiceProviderAdvertisementStatusChangedEventArgs const &args) {
+    const GattServiceProvider & /*sender*/,
+    const GattServiceProviderAdvertisementStatusChangedEventArgs &args) {
   if (args.Error() != BluetoothError::Success) {
     auto error_str = ParsePeripheralBluetoothError(args.Error());
     PostPeripheralReport(
@@ -847,7 +859,7 @@ void UniversalBlePlugin::PeripheralAdvertisementStatusChanged(
         });
     return;
   }
-  std::lock_guard<std::mutex> lock(peripheral_mutex_);
+  std::lock_guard lock(peripheral_mutex_);
   if (ArePeripheralAdvertisingTargetsStarted()) {
     PostPeripheralReport(
         [](UniversalBlePeripheralCallback *peripheral_channel) {
@@ -875,7 +887,7 @@ void UniversalBlePlugin::DisposePeripheralServiceProvider(
         service_provider_object->advertisement_status_changed_token);
   } catch (...) {
   }
-  for (auto const &[_, characteristic_object] :
+  for (const auto &[_, characteristic_object] :
        service_provider_object->characteristics) {
     try {
       characteristic_object->obj.ReadRequested(
@@ -896,7 +908,7 @@ UniversalBlePlugin::FindPeripheralGattCharacteristicObject(
     const std::string &characteristic_id, bool *ambiguous_match) {
   const std::string characteristic_id_lc = to_lower_case(characteristic_id);
   PeripheralGattCharacteristicObject *first_match = nullptr;
-  for (auto const &[_, service_provider] : peripheral_service_provider_map_) {
+  for (const auto &[_, service_provider] : peripheral_service_provider_map_) {
     const auto it = service_provider->characteristics.find(characteristic_id_lc);
     if (it == service_provider->characteristics.end())
       continue;
@@ -914,7 +926,7 @@ bool UniversalBlePlugin::ArePeripheralAdvertisingTargetsStarted() const {
     return false;
   }
   if (peripheral_advertising_targets_lc_.empty()) {
-    for (auto const &[_, service_provider] : peripheral_service_provider_map_) {
+    for (const auto &[_, service_provider] : peripheral_service_provider_map_) {
       if (service_provider->obj.AdvertisementStatus() !=
           GattServiceProviderAdvertisementStatus::Started) {
         return false;

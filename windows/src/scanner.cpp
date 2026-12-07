@@ -8,11 +8,15 @@
 #include "universal_ble_filter_util.h"
 
 namespace universal_ble {
+namespace {
 
-const auto device_address_key = L"System.Devices.Aep.DeviceAddress";
+constexpr wchar_t kDeviceAddressKey[] = L"System.Devices.Aep.DeviceAddress";
+
+}  // namespace
 
 std::optional<FlutterError> UniversalBlePlugin::StartScan(
-    const UniversalScanFilter *filter, const UniversalScanConfig *config) {
+    const UniversalScanFilter *filter,
+    const UniversalScanConfig * /*config*/) {
   if (!bluetooth_radio_ || bluetooth_radio_.State() != RadioState::On) {
     return create_flutter_error(UniversalBleErrorCode::kBluetoothNotAvailable,
                                 "Bluetooth is not available");
@@ -22,7 +26,7 @@ std::optional<FlutterError> UniversalBlePlugin::StartScan(
     DisposeAdvertisementWatcher();
     uint64_t scan_generation = 0;
     {
-      std::lock_guard<std::mutex> lock(scan_mutex_);
+      std::lock_guard lock(scan_mutex_);
       scan_generation = ResetScanStateLocked();
       scan_filter_ = filter != nullptr ? ToScanFilter(*filter)
                                        : ScanFilterValues();
@@ -63,14 +67,14 @@ std::optional<FlutterError> UniversalBlePlugin::StartScan(
               ParsePeripheralBluetoothError(args.Error()));
           uint64_t generation;
           {
-            std::lock_guard<std::mutex> lock(scan_mutex_);
+            std::lock_guard lock(scan_mutex_);
             if (scan_watcher_ != sender)
               return;
             generation = scan_generation_;
           }
           ui_thread_handler_.Post([this, sender, generation] {
             {
-              std::lock_guard<std::mutex> lock(scan_mutex_);
+              std::lock_guard lock(scan_mutex_);
               if (scan_watcher_ != sender || scan_generation_ != generation)
                 return;
             }
@@ -78,7 +82,7 @@ std::optional<FlutterError> UniversalBlePlugin::StartScan(
           });
         }));
     {
-      std::lock_guard<std::mutex> lock(scan_mutex_);
+      std::lock_guard lock(scan_mutex_);
       scan_watcher_ = bluetooth_le_watcher_;
     }
     bluetooth_le_watcher_.Start();
@@ -97,11 +101,11 @@ std::optional<FlutterError> UniversalBlePlugin::StartScan(
     return create_flutter_error(UniversalBleErrorCode::kUnknownError,
                                 "Unknown error");
   }
-};
+}
 
 std::optional<FlutterError> UniversalBlePlugin::StopScan() {
   DisposeAdvertisementWatcher();
-  std::lock_guard<std::mutex> lock(scan_mutex_);
+  std::lock_guard lock(scan_mutex_);
   ResetScanStateLocked();
   return std::nullopt;
 }
@@ -122,7 +126,7 @@ void UniversalBlePlugin::DisposeAdvertisementWatcher() noexcept {
     return;
   // Packets the watcher is still delivering are dropped from here on.
   Attempt("Retire advertisement watcher", [&] {
-    std::lock_guard<std::mutex> lock(scan_mutex_);
+    std::lock_guard lock(scan_mutex_);
     scan_watcher_ = nullptr;
   });
   Attempt("Unregister advertisement handler", [&] {
@@ -234,13 +238,15 @@ void UniversalBlePlugin::MergeScanPacket(UniversalBleScanResult &merged,
   if (has_items(packet.manufacturer_data_list())) {
     auto data = *packet.manufacturer_data_list();
     if (is_scan_response && has_items(merged.manufacturer_data_list())) {
-      const auto value = [](const flutter::EncodableValue &record) {
-        return std::any_cast<const UniversalManufacturerData &>(
-            std::get<flutter::CustomEncodableValue>(record));
+      const auto same = [](const flutter::EncodableValue &a,
+                           const flutter::EncodableValue &b) {
+        const auto *x = custom_value_if<UniversalManufacturerData>(a);
+        const auto *y = custom_value_if<UniversalManufacturerData>(b);
+        return x != nullptr && y != nullptr && *x == *y;
       };
       for (const auto &record : *merged.manufacturer_data_list()) {
         if (std::none_of(data.begin(), data.end(), [&](const auto &entry) {
-              return value(entry) == value(record);
+              return same(entry, record);
             })) {
           data.push_back(record);
         }
@@ -253,7 +259,7 @@ void UniversalBlePlugin::MergeScanPacket(UniversalBleScanResult &merged,
 // Requires scan_mutex_. Filters the result and queues it for Flutter.
 void UniversalBlePlugin::ReportScanResultLocked(
     UniversalBleScanResult scan_result) {
-  if (filterDevice(scan_filter_, scan_result)) {
+  if (filter_device(scan_filter_, scan_result)) {
     const auto timestamp_microseconds = GetCurrentTimestampMicros();
     scan_result.set_timestamp(timestamp_microseconds / 1000);
     scan_result.set_timestamp_microseconds(timestamp_microseconds);
@@ -261,7 +267,7 @@ void UniversalBlePlugin::ReportScanResultLocked(
     ui_thread_handler_.Post([this, scan_result,
                              scan_generation = scan_generation_] {
       {
-        std::lock_guard<std::mutex> lock(scan_mutex_);
+        std::lock_guard lock(scan_mutex_);
         if (scan_generation != scan_generation_)
           return;
       }
@@ -289,7 +295,7 @@ fire_and_forget UniversalBlePlugin::ReportHeldScanResultAsync(
     co_await Unleased(plugin, winrt::resume_after(kScanResponseWait));
     bool needs_name = false;
     {
-      std::lock_guard<std::mutex> lock(scan_mutex_);
+      std::lock_guard lock(scan_mutex_);
       if (scan_generation != scan_generation_)
         co_return;
       const auto it = scan_records_.find(device_id);
@@ -311,7 +317,7 @@ fire_and_forget UniversalBlePlugin::ReportHeldScanResultAsync(
         LogCurrentException("ReportHeldScanResult name");
       }
     }
-    std::lock_guard<std::mutex> lock(scan_mutex_);
+    std::lock_guard lock(scan_mutex_);
     if (scan_generation != scan_generation_)
       co_return;
     const auto it = scan_records_.find(device_id);
@@ -344,7 +350,7 @@ void UniversalBlePlugin::StartPairedDeviceWatcher(
   try {
     auto watcher = DeviceInformation::CreateWatcher(
         BluetoothLEDevice::GetDeviceSelectorFromPairingState(true),
-        {device_address_key});
+        {kDeviceAddressKey});
     paired_added_token_ = watcher.Added(Guarded(
         [this, scan_generation](const DeviceWatcher &,
                                 const DeviceInformation &device) {
@@ -394,14 +400,14 @@ void UniversalBlePlugin::PairedDeviceAdded(const uint64_t scan_generation,
                                            const DeviceInformation &device) {
   try {
     const auto properties = device.Properties();
-    if (!properties.HasKey(device_address_key))
+    if (!properties.HasKey(kDeviceAddressKey))
       return;
     const auto address = lookup_i_property_value(
-        properties, device_address_key, "DeviceAddress", "PairedDeviceAdded");
+        properties, kDeviceAddressKey, "DeviceAddress", "PairedDeviceAdded");
     if (!address)
       return;
     const auto device_id = to_lower_case(to_string(address.GetString()));
-    std::lock_guard<std::mutex> lock(scan_mutex_);
+    std::lock_guard lock(scan_mutex_);
     if (scan_generation != scan_generation_)
       return;
     known_devices_.insert_or_assign(
@@ -416,7 +422,7 @@ void UniversalBlePlugin::PairedDeviceAdded(const uint64_t scan_generation,
 void UniversalBlePlugin::PairedDeviceRemoved(const uint64_t scan_generation,
                                              const std::string &id) {
   try {
-    std::lock_guard<std::mutex> lock(scan_mutex_);
+    std::lock_guard lock(scan_mutex_);
     if (scan_generation != scan_generation_)
       return;
     const auto it = paired_ids_.find(id);
@@ -436,7 +442,7 @@ void UniversalBlePlugin::PairedDeviceRemoved(const uint64_t scan_generation,
 void UniversalBlePlugin::PairedDevicesEnumerated(
     const uint64_t scan_generation) {
   try {
-    std::lock_guard<std::mutex> lock(scan_mutex_);
+    std::lock_guard lock(scan_mutex_);
     if (scan_generation != scan_generation_)
       return;
     pairing_state_known_ = true;
@@ -608,7 +614,7 @@ void UniversalBlePlugin::BluetoothLeWatcherReceived(
     if (!is_scan_response && connectable.has_value()) {
       universal_scan_result.set_connectable(*connectable);
     }
-    std::lock_guard<std::mutex> lock(scan_mutex_);
+    std::lock_guard lock(scan_mutex_);
     // A packet the watcher delivered as it was being stopped belongs to no
     // scan, as in Microsoft's discovery sample.
     if (sender != scan_watcher_)

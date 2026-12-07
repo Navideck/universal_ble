@@ -10,6 +10,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 
 #include "enum_parser.h"
 #include "generated/universal_ble.g.h"
@@ -19,9 +20,10 @@
 #include "universal_ble_plugin.h"
 
 namespace universal_ble {
-namespace helpers {
+
+// Sends `value` through `reply`, logging instead of throwing when that fails.
 template <typename Reply, typename Value>
-void safe_reply(const char *context, const Reply &reply,
+void safe_reply(std::string_view context, const Reply &reply,
                 Value &&value) noexcept {
   try {
     reply(std::forward<Value>(value));
@@ -49,7 +51,7 @@ void safe_reply(const char *context, const Reply &reply,
 
 // Runs one cleanup step and logs its failure, so the steps after it still run.
 template <typename Step>
-void Attempt(const char *what, Step &&step) noexcept {
+void Attempt(std::string_view what, Step &&step) noexcept {
   try {
     try {
       step();
@@ -73,8 +75,11 @@ template <typename Parameters>
 void ApplyPeripheralPermissions(const flutter::EncodableList &permissions,
                                 Parameters &parameters) {
   for (const auto &encoded : permissions) {
-    switch (std::any_cast<PeripheralAttributePermission>(
-        std::get<flutter::CustomEncodableValue>(encoded))) {
+    const auto *permission =
+        custom_value_if<PeripheralAttributePermission>(encoded);
+    if (permission == nullptr)
+      continue;
+    switch (*permission) {
       case PeripheralAttributePermission::kReadable:
         parameters.ReadProtectionLevel(GattProtectionLevel::Plain);
         break;
@@ -94,7 +99,7 @@ void ApplyPeripheralPermissions(const flutter::EncodableList &permissions,
 
 // Maps the exception being handled to the error a Dart call fails with.
 // Call only from inside a catch block.
-inline FlutterError CurrentExceptionAsFlutterError() {
+[[nodiscard]] inline FlutterError CurrentExceptionAsFlutterError() {
   try {
     throw;
   } catch (const FlutterError &err) {
@@ -112,7 +117,7 @@ inline FlutterError CurrentExceptionAsFlutterError() {
 }
 
 // Logs the exception being handled. Call only from inside a catch block.
-inline void LogCurrentException(const char *what) noexcept {
+inline void LogCurrentException(std::string_view what) noexcept {
   Attempt(what, [] { throw; });
 }
 
@@ -206,7 +211,7 @@ ResolveCharacteristicAsync(std::shared_ptr<Connection> connection,
 // has failed. False when that does not happen in time: the request then fails
 // (IssueTurnTimeout) rather than going out of order, so a lookup that never
 // completes cannot stall the requests after it forever.
-inline IAsyncOperation<bool>
+[[nodiscard]] inline IAsyncOperation<bool>
 AwaitIssueTurnAsync(std::shared_ptr<const IssueOrder::Event> turn) {
   constexpr auto kIssueOrderWait = std::chrono::seconds(10);
   if (!turn)
@@ -214,7 +219,7 @@ AwaitIssueTurnAsync(std::shared_ptr<const IssueOrder::Event> turn) {
   co_return co_await winrt::resume_on_signal(turn->handle(), kIssueOrderWait);
 }
 
-inline FlutterError IssueTurnTimeout() {
+[[nodiscard]] inline FlutterError IssueTurnTimeout() {
   return create_flutter_error(
       UniversalBleErrorCode::kOperationTimeout,
       "An earlier request to the device was not issued in time");
@@ -223,9 +228,9 @@ inline FlutterError IssueTurnTimeout() {
 // A request's characteristic, when the request can go out at once, on the
 // thread it arrived on: its turn is due and the characteristic is cached.
 // Otherwise null, and the request takes ResolveInTurnAsync.
-inline GattCharacteristic CachedForTurn(const IssueOrder::Turn &turn,
-                                        Connection &connection,
-                                        const CharacteristicKey &key) {
+[[nodiscard]] inline GattCharacteristic
+CachedForTurn(const IssueOrder::Turn &turn, Connection &connection,
+              const CharacteristicKey &key) {
   return turn.Pending() ? nullptr : connection.characteristics.Find(key);
 }
 
@@ -247,7 +252,7 @@ ResolveInTurnAsync(std::shared_ptr<const IssueOrder::Event> turn,
 
 // Throws the error a GATT result's status maps to, unless it is Success.
 template <typename Result>
-void ThrowIfFailed(const char *context, const std::string &target,
+void ThrowIfFailed(std::string_view context, const std::string &target,
                    const Result &result) {
   if (result.Status() == GattCommunicationStatus::Success) {
     return;
@@ -262,18 +267,18 @@ void ThrowIfFailed(const char *context, const std::string &target,
 // The error for the exception being handled by a GATT operation on
 // `connection`: a closed connection reports the disconnect, which is what
 // made the operation fail. Call only from inside a catch block.
-inline FlutterError
+[[nodiscard]] inline FlutterError
 GattFailure(const std::shared_ptr<Connection> &connection,
-            const char *activity) {
+            std::string_view activity) {
   if (connection && connection->closed.load()) {
     return create_flutter_error(
         UniversalBleErrorCode::kDeviceDisconnected,
-        std::string("Device disconnected during ") + activity);
+        "Device disconnected during " + std::string(activity));
   }
   return CurrentExceptionAsFlutterError();
 }
 
-inline GattDescriptor
+[[nodiscard]] inline GattDescriptor
 FirstDescriptorOrThrow(const GattDescriptorsResult &found,
                        const std::string &descriptor) {
   if (found.Descriptors().Size() == 0) {
@@ -311,20 +316,22 @@ inline std::string to_lower_case(std::string value) {
   return value;
 }
 
-inline IPropertyValue lookup_i_property_value(
+[[nodiscard]] inline IPropertyValue lookup_i_property_value(
     const IMapView<hstring, IInspectable> &properties, const hstring &key,
-    const char *property_name, const char *context) {
+    std::string_view property_name, std::string_view context) {
   try {
     auto value = properties.Lookup(key).try_as<IPropertyValue>();
     if (!value) {
       UniversalBleLogger::LogError(std::string(context) +
-                                   ": unexpected type for " + property_name +
+                                   ": unexpected type for " +
+                                   std::string(property_name) +
                                    " property");
     }
     return value;
   } catch (const hresult_error &err) {
     UniversalBleLogger::LogError(
-        std::string(context) + ": failed to lookup " + property_name +
+        std::string(context) + ": failed to lookup " +
+        std::string(property_name) +
         " property (hr=" + std::to_string(err.code()) + ")");
     return nullptr;
   }
@@ -363,6 +370,5 @@ inline const char *async_status_to_string(const AsyncStatus status) {
       return "Unknown";
   }
 }
-}  // namespace helpers
-using namespace helpers;
+
 }  // namespace universal_ble

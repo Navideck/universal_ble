@@ -23,7 +23,7 @@ private:
   struct Token {
     explicit Token(std::shared_ptr<State> state) : state(std::move(state)) {}
     ~Token() {
-      std::lock_guard<std::mutex> lock(state->mutex);
+      std::lock_guard lock(state->mutex);
       if (--state->active == 0) {
         state->idle.notify_all();
       }
@@ -36,8 +36,8 @@ public:
 
   AsyncOperationTracker() : state_(std::make_shared<State>()) {}
 
-  std::optional<Lease> TryAcquire() const {
-    std::lock_guard<std::mutex> lock(state_->mutex);
+  [[nodiscard]] std::optional<Lease> TryAcquire() const {
+    std::lock_guard lock(state_->mutex);
     if (!state_->accepting) {
       return std::nullopt;
     }
@@ -48,20 +48,20 @@ public:
     return lease;
   }
 
-  bool IsIdle() const {
-    std::lock_guard<std::mutex> lock(state_->mutex);
+  [[nodiscard]] bool IsIdle() const {
+    std::lock_guard lock(state_->mutex);
     return state_->active == 0;
   }
 
   void Close() const {
-    std::lock_guard<std::mutex> lock(state_->mutex);
+    std::lock_guard lock(state_->mutex);
     state_->accepting = false;
   }
 
   template <typename Rep, typename Period>
-  bool WaitUntilIdleFor(
+  [[nodiscard]] bool WaitUntilIdleFor(
       const std::chrono::duration<Rep, Period> &timeout) const {
-    std::unique_lock<std::mutex> lock(state_->mutex);
+    std::unique_lock lock(state_->mutex);
     return state_->idle.wait_for(lock, timeout,
                                  [this] { return state_->active == 0; });
   }
@@ -78,12 +78,12 @@ public:
   explicit ScopedLease(const AsyncOperationTracker &tracker)
       : tracker_(tracker) {}
 
-  bool Acquire() {
+  [[nodiscard]] bool Acquire() {
     lease_ = tracker_.TryAcquire();
     return lease_.has_value();
   }
   void Release() { lease_.reset(); }
-  bool Held() const { return lease_.has_value(); }
+  [[nodiscard]] bool Held() const { return lease_.has_value(); }
 
 private:
   // A copy shares the tracker's state, so it stays valid after the owner.

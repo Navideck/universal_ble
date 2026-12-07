@@ -27,14 +27,15 @@ std::vector<ManufacturerDataFilterValue> ToManufacturerFilters(
   std::vector<ManufacturerDataFilterValue> result;
   result.reserve(list.size());
   for (const auto &value : list) {
-    const auto &filter = std::any_cast<const ManufacturerDataFilter &>(
-        std::get<flutter::CustomEncodableValue>(value));
+    const auto *filter = custom_value_if<ManufacturerDataFilter>(value);
+    if (filter == nullptr)
+      continue;
     ManufacturerDataFilterValue plain;
-    plain.company_identifier = filter.company_identifier();
-    if (const auto *prefix = filter.payload_prefix()) {
+    plain.company_identifier = filter->company_identifier();
+    if (const auto *prefix = filter->payload_prefix()) {
       plain.payload_prefix = *prefix;
     }
-    if (const auto *mask = filter.payload_mask()) {
+    if (const auto *mask = filter->payload_mask()) {
       plain.payload_mask = *mask;
     }
     result.push_back(plain);
@@ -43,15 +44,15 @@ std::vector<ManufacturerDataFilterValue> ToManufacturerFilters(
 }
 
 AdvertisementValues ToAdvertisementValues(
-    const UniversalBleScanResult &scanResult) {
+    const UniversalBleScanResult &scan_result) {
   AdvertisementValues advertisement;
-  if (const auto *name = scanResult.name()) {
+  if (const auto *name = scan_result.name()) {
     advertisement.name = *name;
   }
-  if (const auto *services = scanResult.services()) {
+  if (const auto *services = scan_result.services()) {
     advertisement.services = ToStringList(*services);
   }
-  if (const auto *service_data = scanResult.service_data()) {
+  if (const auto *service_data = scan_result.service_data()) {
     advertisement.service_data_uuids.reserve(service_data->size());
     for (const auto &entry : *service_data) {
       if (const auto *uuid = std::get_if<std::string>(&entry.first)) {
@@ -59,14 +60,15 @@ AdvertisementValues ToAdvertisementValues(
       }
     }
   }
-  if (const auto *manufacturer_data = scanResult.manufacturer_data_list()) {
+  if (const auto *manufacturer_data = scan_result.manufacturer_data_list()) {
     advertisement.manufacturer_data.reserve(manufacturer_data->size());
     for (const auto &value : *manufacturer_data) {
-      const auto &data = std::any_cast<const UniversalManufacturerData &>(
-          std::get<flutter::CustomEncodableValue>(value));
+      const auto *data = custom_value_if<UniversalManufacturerData>(value);
+      if (data == nullptr)
+        continue;
       ManufacturerDataValue plain;
-      plain.company_identifier = data.company_identifier();
-      plain.data = data.data();
+      plain.company_identifier = data->company_identifier();
+      plain.data = data->data();
       advertisement.manufacturer_data.push_back(plain);
     }
   }
@@ -85,12 +87,12 @@ ScanFilterValues ToScanFilter(const UniversalScanFilter &filter) {
   return values;
 }
 
-bool filterDevice(const ScanFilterValues &filter,
-                  const UniversalBleScanResult &scanResult) {
+bool filter_device(const ScanFilterValues &filter,
+                   const UniversalBleScanResult &scan_result) {
   if (!HasAnyFilter(filter)) {
     return true;
   }
-  return MatchesScanFilter(filter, ToAdvertisementValues(scanResult));
+  return MatchesScanFilter(filter, ToAdvertisementValues(scan_result));
 }
 
 }  // namespace universal_ble

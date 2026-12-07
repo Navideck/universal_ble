@@ -11,7 +11,7 @@
 namespace universal_ble {
 // Translates the pigeon filter into the plain values the matcher works with.
 ScanFilterValues ToScanFilter(const UniversalScanFilter &filter);
-// Whether `scanResult` passes `filter`; an empty filter passes everything.
-bool filterDevice(const ScanFilterValues &filter,
-                  const UniversalBleScanResult &scanResult);
+// Whether `scan_result` passes `filter`; an empty filter passes everything.
+bool filter_device(const ScanFilterValues &filter,
+                   const UniversalBleScanResult &scan_result);
 }  // namespace universal_ble

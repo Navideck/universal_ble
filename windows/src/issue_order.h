@@ -38,7 +38,7 @@ private:
     std::map<uint64_t, std::shared_ptr<Event>> waiting;
 
     void Finish(uint64_t ticket) {
-      std::lock_guard<std::mutex> lock(mutex);
+      std::lock_guard lock(mutex);
       finished.insert(ticket);
       while (finished.erase(released) > 0) {
         ++released;
@@ -73,7 +73,7 @@ public:
 
     // The event to wait for, or nullptr when it is already this request's
     // turn. Holding the result keeps the event valid.
-    std::shared_ptr<const Event> Pending() const {
+    [[nodiscard]] std::shared_ptr<const Event> Pending() const {
       return turn_ && !turn_->IsSet() ? turn_ : nullptr;
     }
 
@@ -106,8 +106,8 @@ public:
 
   // A turn that is due at once gets no event: requests usually find the
   // device idle, and this keeps them free of a kernel object each.
-  Turn Take() {
-    std::lock_guard<std::mutex> lock(state_->mutex);
+  [[nodiscard]] Turn Take() {
+    std::lock_guard lock(state_->mutex);
     const auto ticket = state_->next;
     if (ticket == state_->released) {
       ++state_->next;

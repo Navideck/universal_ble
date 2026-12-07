@@ -4,12 +4,14 @@
 
 #include <flutter/plugin_registrar_windows.h>
 
-#include <algorithm>
 #include <atomic>
 #include <functional>
-#include <list>
 #include <mutex>
 #include <optional>
+#include <utility>
+#include <vector>
+
+namespace universal_ble {
 
 // Runs functions on the platform thread, posted from any thread, through a
 // message to the Flutter window. Functions posted before the window's first
@@ -20,7 +22,7 @@ public:
   explicit UniversalBleUiThreadHandler(
       flutter::PluginRegistrarWindows *registrar)
       : registrar_(registrar) {
-    windowProcId_ = registrar_->RegisterTopLevelWindowProcDelegate(
+    window_proc_id_ = registrar_->RegisterTopLevelWindowProcDelegate(
         [this](HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) {
           return HandleWindowMessage(hwnd, message, wparam, lparam);
         });
@@ -34,29 +36,29 @@ public:
 
   void Post(std::function<void()> &&func) {
     {
-      std::lock_guard<std::mutex> lock(mutex_);
+      std::lock_guard lock(mutex_);
       if (!accepting_) {
         return;
       }
-      queuedFuncs_.emplace_back(std::move(func));
+      queued_.push_back(std::move(func));
     }
     Notify();
   }
 
   void Shutdown() {
     {
-      std::lock_guard<std::mutex> lock(mutex_);
+      std::lock_guard lock(mutex_);
       if (!accepting_) {
         return;
       }
       accepting_ = false;
-      queuedFuncs_.clear();
+      queued_.clear();
     }
-    registrar_->UnregisterTopLevelWindowProcDelegate(windowProcId_);
+    registrar_->UnregisterTopLevelWindowProcDelegate(window_proc_id_);
   }
 
 private:
-  static const UINT kWmCallQueuedFunctions = WM_APP + 0x1d7;
+  static constexpr UINT kWmCallQueuedFunctions = WM_APP + 0x1d7;
 
   void Notify() {
     const HWND window = hwnd_.load();
@@ -67,22 +69,22 @@ private:
   }
 
   std::optional<LRESULT> HandleWindowMessage(HWND hwnd, UINT message,
-                                             WPARAM wparam, LPARAM lparam) {
-    if (hwnd_ == 0) {
-      hwnd_ = hwnd;
-      Notify();  // Make sure queued functions are processed
+                                             WPARAM, LPARAM lparam) {
+    if (hwnd_.load() == nullptr) {
+      hwnd_.store(hwnd);
+      Notify();  // Runs what was posted before the window was known.
     }
     if (message == kWmCallQueuedFunctions &&
         lparam == reinterpret_cast<LPARAM>(this)) {
-      std::list<std::function<void()>> queuedFuncs;
+      std::vector<std::function<void()>> queued;
       {
-        std::lock_guard<std::mutex> lock(mutex_);
+        std::lock_guard lock(mutex_);
         if (!accepting_) {
           return std::nullopt;
         }
-        std::swap(queuedFuncs_, queuedFuncs);
+        std::swap(queued_, queued);
       }
-      for (auto &func : queuedFuncs) {
+      for (auto &func : queued) {
         func();
       }
     }
@@ -90,9 +92,11 @@ private:
   }
 
   flutter::PluginRegistrarWindows *registrar_;
-  int windowProcId_ = 0;
+  int window_proc_id_ = 0;
   std::atomic<HWND> hwnd_{nullptr};
-  std::list<std::function<void()>> queuedFuncs_;
+  std::vector<std::function<void()>> queued_;
   std::mutex mutex_;
   bool accepting_ = true;
 };
+
+}  // namespace universal_ble

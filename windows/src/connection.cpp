@@ -15,7 +15,7 @@ ErrorOr<BleConnectionState> UniversalBlePlugin::GetConnectionState(
   try {
     BluetoothLEDevice device{nullptr};
     {
-      std::lock_guard<std::mutex> lock(connections_mutex_);
+      std::lock_guard lock(connections_mutex_);
       const auto it = connections_.find(str_to_mac_address(device_id));
       if (it == connections_.end() || !it->second->connected) {
         return BleConnectionState::kDisconnected;
@@ -30,12 +30,17 @@ ErrorOr<BleConnectionState> UniversalBlePlugin::GetConnectionState(
   }
 }
 
+// platform_config has Apple and Android options only; Windows has none.
 std::optional<FlutterError> UniversalBlePlugin::Connect(
     const std::string &device_id, const bool *auto_connect,
-    const ConnectionPlatformConfig *platform_config) {
-  // platform_config has Apple and Android options only; Windows has none.
-  StartConnect(str_to_mac_address(device_id),
-               auto_connect != nullptr && *auto_connect);
+    const ConnectionPlatformConfig * /*platform_config*/) {
+  // Pigeon's handlers catch only std::exception, so errors are returned.
+  try {
+    StartConnect(str_to_mac_address(device_id),
+                 auto_connect != nullptr && *auto_connect);
+  } catch (const FlutterError &error) {
+    return error;
+  }
   return std::nullopt;
 }
 
@@ -59,7 +64,7 @@ void UniversalBlePlugin::StartConnect(
   ConnectionObjects stale;
   AddressCleanupGate::Reservation stale_reservation;
   {
-    std::lock_guard<std::mutex> lock(connections_mutex_);
+    std::lock_guard lock(connections_mutex_);
     const auto it = connections_.find(bluetooth_address);
     // Replace `stale_connection` only while it is still the address's record:
     // disconnect(), shutdown, a link loss or a newer connect() may have
@@ -100,11 +105,16 @@ void UniversalBlePlugin::StartConnect(
 
 std::optional<FlutterError> UniversalBlePlugin::Disconnect(
     const std::string &device_id) {
-  const auto address = str_to_mac_address(device_id);
+  const auto parsed = parse_mac_address(device_id);
+  if (!parsed.has_value()) {
+    return create_flutter_error(UniversalBleErrorCode::kIllegalArgument,
+                                "Invalid deviceId: " + device_id);
+  }
+  const auto address = parsed.value();
   ConnectionObjects closing;
   AddressCleanupGate::Reservation reservation;
   {
-    std::lock_guard<std::mutex> lock(connections_mutex_);
+    std::lock_guard lock(connections_mutex_);
     const auto it = connections_.find(address);
     if (it != connections_.end()) {
       closing = TakeLocked(it->second, reservation);
@@ -117,7 +127,7 @@ std::optional<FlutterError> UniversalBlePlugin::Disconnect(
 
 LiveConnection
 UniversalBlePlugin::RequireConnected(const std::string &device_id) {
-  std::lock_guard<std::mutex> lock(connections_mutex_);
+  std::lock_guard lock(connections_mutex_);
   const auto it = connections_.find(str_to_mac_address(device_id));
   if (it == connections_.end()) {
     throw create_flutter_error(UniversalBleErrorCode::kDeviceNotFound,
@@ -150,7 +160,7 @@ LiveConnection UniversalBlePlugin::RequireLive(const std::string &device_id) {
 
 IssueOrder::Turn UniversalBlePlugin::TakeIssueTurn(
     const std::shared_ptr<Connection> &connection) {
-  std::lock_guard<std::mutex> lock(connections_mutex_);
+  std::lock_guard lock(connections_mutex_);
   return connection->issue_order.Take();
 }
 
@@ -160,7 +170,7 @@ void UniversalBlePlugin::NotifyConnectionChanged(
   ui_thread_handler_.Post([this, bluetooth_address, connected,
                            error = std::move(error), expected_generation] {
     {
-      std::lock_guard<std::mutex> lock(connections_mutex_);
+      std::lock_guard lock(connections_mutex_);
       if (CurrentGenerationLocked(bluetooth_address) != expected_generation) {
         UniversalBleLogger::LogDebug(
             "Ignoring a queued connection event for an earlier connection");
@@ -201,7 +211,7 @@ void UniversalBlePlugin::FailConnection(
     ConnectionObjects closing;
     AddressCleanupGate::Reservation reservation;
     {
-      std::lock_guard<std::mutex> lock(connections_mutex_);
+      std::lock_guard lock(connections_mutex_);
       // A connection already reported connected is not failed by a late
       // result of a competing confirmation.
       if (connection->closed.load() || connection->connected) {
@@ -261,7 +271,7 @@ fire_and_forget UniversalBlePlugin::ConnectAsync(
       for (;;) {
         std::shared_ptr<const AddressCleanupGate::Signal> released;
         {
-          std::lock_guard<std::mutex> lock(connections_mutex_);
+          std::lock_guard lock(connections_mutex_);
           if (connection->closed.load())
             co_return;
           released = cleanup_gate_.Released(address);
@@ -322,7 +332,7 @@ fire_and_forget UniversalBlePlugin::ConnectAsync(
               {
                 // Together, so that whoever read services_changes before
                 // this cannot find an object from before it in the cache.
-                std::lock_guard<std::mutex> lock(connections_mutex_);
+                std::lock_guard lock(connections_mutex_);
                 ++changed->services_changes;
                 forgotten = changed->characteristics.Clear();
               }
@@ -364,7 +374,7 @@ fire_and_forget UniversalBlePlugin::ConnectAsync(
   // them.
   const auto device = pending.device;
   {
-    std::lock_guard<std::mutex> lock(connections_mutex_);
+    std::lock_guard lock(connections_mutex_);
     if (!connection->closed.load()) {
       connection->objects = std::exchange(pending, {});
       connection->reservation = std::exchange(ownership, nullptr);
@@ -419,7 +429,7 @@ fire_and_forget UniversalBlePlugin::ConfirmLinkAsync(
     co_await Unleased(plugin, winrt::resume_background());
     BluetoothLEDevice device{nullptr};
     {
-      std::lock_guard<std::mutex> lock(connections_mutex_);
+      std::lock_guard lock(connections_mutex_);
       if (new_link && (connection->closed.load() || connection->connected))
         co_return;
       device = connection->objects.device;
@@ -458,7 +468,7 @@ fire_and_forget UniversalBlePlugin::ConfirmLinkAsync(
         failure = "The connection was closed";
     }
     if (!failure.has_value()) {
-      std::lock_guard<std::mutex> lock(connections_mutex_);
+      std::lock_guard lock(connections_mutex_);
       if (connection->closed.load()) {
         failure = "The connection was closed";
       } else if (device.ConnectionStatus() !=
@@ -513,7 +523,7 @@ void UniversalBlePlugin::ConnectionStatusChanged(
     ConnectionObjects closing;
     AddressCleanupGate::Reservation reservation;
     {
-      std::lock_guard<std::mutex> lock(connections_mutex_);
+      std::lock_guard lock(connections_mutex_);
       if (connection->closed.load())
         return;
       if (status == BluetoothConnectionStatus::Connected) {
@@ -569,7 +579,7 @@ void UniversalBlePlugin::CloseConnection(
     return;
   }
   if (!reservation) {
-    std::lock_guard<std::mutex> lock(connections_mutex_);
+    std::lock_guard lock(connections_mutex_);
     reservation = cleanup_gate_.Reserve(bluetooth_address);
   }
   CloseConnectionAsync(std::move(objects), cleanup.value(),
@@ -700,7 +710,7 @@ void UniversalBlePlugin::ResetState() {
   try {
     DisposeAdvertisementWatcher();
     {
-      std::lock_guard<std::mutex> lock(scan_mutex_);
+      std::lock_guard lock(scan_mutex_);
       ResetScanStateLocked();
     }
 
@@ -709,7 +719,7 @@ void UniversalBlePlugin::ResetState() {
                            AddressCleanupGate::Reservation>>
         closing;
     {
-      std::lock_guard<std::mutex> lock(connections_mutex_);
+      std::lock_guard lock(connections_mutex_);
       std::vector<std::shared_ptr<Connection>> connections;
       for (const auto &entry : connections_) {
         connections.push_back(entry.second);

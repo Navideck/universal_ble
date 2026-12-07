@@ -23,11 +23,6 @@
 #include "plugin_helpers.h"
 
 namespace universal_ble {
-using universal_ble::ErrorOr;
-using universal_ble::UniversalBleCallbackChannel;
-using universal_ble::UniversalBlePlatformChannel;
-using universal_ble::UniversalBleScanResult;
-
 void UniversalBlePlugin::RegisterWithRegistrar(
     flutter::PluginRegistrarWindows *registrar) {
   auto plugin = std::make_unique<UniversalBlePlugin>(registrar);
@@ -81,7 +76,7 @@ UniversalBlePlugin::~UniversalBlePlugin() {
   callback_operations_.Close();
   WaitForCallbacksWithoutMessagePump(callback_operations_);
   {
-    std::lock_guard<std::mutex> lock(peripheral_mutex_);
+    std::lock_guard lock(peripheral_mutex_);
     DisposeAdvertisementPublisher();
   }
   ResetState();
@@ -109,7 +104,7 @@ void UniversalBlePlugin::GetBluetoothAvailabilityState(
   } else {
     result(get_availability_state_from_radio(bluetooth_radio_.State()));
   }
-};
+}
 
 void UniversalBlePlugin::EnableBluetooth(
     std::function<void(ErrorOr<bool> reply)> result) {
@@ -159,17 +154,16 @@ void UniversalBlePlugin::RequestDevice(
 }
 
 ErrorOr<bool> UniversalBlePlugin::HasPermissions(
-    bool with_android_fine_location) {
+    bool /*with_android_fine_location*/) {
   // Windows does not require runtime permissions for Bluetooth
   return true;
 }
 
 void UniversalBlePlugin::RequestPermissions(
-    bool with_android_fine_location,
+    bool /*with_android_fine_location*/,
     std::function<void(std::optional<FlutterError> reply)> result) {
   // Windows does not require runtime permissions for Bluetooth
   result(std::nullopt);
-  return;
 }
 
 std::optional<FlutterError> UniversalBlePlugin::SetLogLevel(
@@ -179,7 +173,8 @@ std::optional<FlutterError> UniversalBlePlugin::SetLogLevel(
 }
 
 void UniversalBlePlugin::RequestConnectionPriority(
-    const std::string &device_id, const BleConnectionPriority &priority,
+    const std::string & /*device_id*/,
+    const BleConnectionPriority & /*priority*/,
     std::function<void(std::optional<FlutterError> reply)> result) {
   result(create_flutter_error(
       UniversalBleErrorCode::kNotSupported,
@@ -187,7 +182,7 @@ void UniversalBlePlugin::RequestConnectionPriority(
 }
 
 void UniversalBlePlugin::ReadRssi(
-    const std::string &device_id,
+    const std::string & /*device_id*/,
     std::function<void(ErrorOr<int64_t> reply)> result) {
   result(
       create_flutter_error(UniversalBleErrorCode::kNotImplemented,
@@ -197,20 +192,20 @@ void UniversalBlePlugin::ReadRssi(
 void UniversalBlePlugin::IsPaired(
     const std::string &device_id,
     std::function<void(ErrorOr<bool> reply)> result) {
-  IsPairedAsync(device_id, result);
+  IsPairedAsync(device_id, std::move(result));
 }
 
 void UniversalBlePlugin::Pair(const std::string &device_id,
                               std::function<void(ErrorOr<bool> reply)> result) {
   // Windows 11 shows its own pairing dialog. Earlier releases need the
   // ceremony handled here.
-  PairAsync(device_id, !is_windows11_or_greater(), result);
+  PairAsync(device_id, !is_windows11_or_greater(), std::move(result));
 }
 
 void UniversalBlePlugin::UnPair(
     const std::string &device_id,
     std::function<void(std::optional<FlutterError> reply)> result) {
-  UnPairAsync(device_id, result);
+  UnPairAsync(device_id, std::move(result));
 }
 
 // Awaited rather than waited on: a blocking wait here would freeze Flutter's
@@ -257,12 +252,12 @@ fire_and_forget UniversalBlePlugin::UnPairAsync(
 void UniversalBlePlugin::GetSystemDevices(
     const flutter::EncodableList &with_services,
     std::function<void(ErrorOr<flutter::EncodableList> reply)> result) {
-  auto with_services_str = std::vector<std::string>();
+  std::vector<std::string> with_services_str;
   for (const auto &item : with_services) {
-    auto service_id = std::get<std::string>(item);
-    with_services_str.push_back(service_id);
+    if (const auto *service_id = std::get_if<std::string>(&item))
+      with_services_str.push_back(*service_id);
   }
-  GetSystemDevicesAsync(with_services_str, result);
+  GetSystemDevicesAsync(std::move(with_services_str), std::move(result));
 }
 
 // Finds the Bluetooth radio and reports its state from then on.
@@ -414,6 +409,10 @@ fire_and_forget UniversalBlePlugin::PairAsync(
                                      SuccessCallback, ErrorCallback);
         });
   } catch (const PluginGone &) {
+  } catch (const FlutterError &error) {
+    // An invalid deviceId.
+    if (!replied)
+      reply(error);
   } catch (...) {
     UniversalBleLogger::LogError("PairLog: pairing failed");
     if (!replied)
@@ -431,7 +430,7 @@ void UniversalBlePlugin::PairingRequestedHandler(
   }
 
   UniversalBleLogger::LogInfo("PairLog: Trying to get pin from user");
-  const hstring pin = askForPairingPin();
+  const hstring pin = ask_for_pairing_pin();
   UniversalBleLogger::LogInfo("PairLog: Got PIN from user");
   event_args.Accept(pin);
 }
@@ -545,9 +544,9 @@ fire_and_forget UniversalBlePlugin::IsPairedAsync(
   }
 }
 
-std::optional<FlutterError> UniversalBlePlugin::SetAutoConnect(bool auto_connect) {
+std::optional<FlutterError> UniversalBlePlugin::SetAutoConnect(
+    bool /*auto_connect*/) {
   // Android-only option; no-op on Windows.
-  (void)auto_connect;
   return std::nullopt;
 }
 

@@ -44,12 +44,14 @@ list(APPEND PLUGIN_SOURCES
   "src/helper/universal_ble_base.h"
   "src/helper/utils.cpp"
   "src/helper/utils.h"
-  "src/ui_thread_handler.hpp"
+  "src/ui_thread_handler.h"
   "src/async_operation_tracker.h"
   "src/callback_drain.h"
+  "src/device_address.h"
   "src/notification_failure_log.h"
   "src/generated/universal_ble.g.cpp"
   "src/generated/universal_ble.g.h"
+  "src/pin_entry.cpp"
   "src/pin_entry.h"
   "src/scan_result_merge.h"
   "src/scan_filter_matcher.cpp"
@@ -74,12 +76,16 @@ add_library(${PLUGIN_NAME} SHARED
 
 apply_standard_settings(${PLUGIN_NAME})
 
+# The warning level is the plugin's own rather than the app's. Whether
+# warnings are errors (/WX) is left to the app's apply_standard_settings, so
+# a warning added by a newer compiler cannot break an app's build.
+#
 # Pigeon-generated sources contain UTF-8 characters in doc comments. Without
-# this, MSVC decodes them using the system ANSI code page (e.g. CP936) and
+# /utf-8, MSVC decodes them using the system ANSI code page (e.g. CP936) and
 # C4819 is promoted to an error by the /WX from apply_standard_settings,
 # failing the plugin build on non-UTF-8 locales (#354).
 if(MSVC)
-  target_compile_options(${PLUGIN_NAME} PRIVATE /utf-8)
+  target_compile_options(${PLUGIN_NAME} PRIVATE /W4 /utf-8)
 endif()
 
 # ############### NuGet import begin ################

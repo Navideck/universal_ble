@@ -22,7 +22,7 @@ public:
   // always clear state, even when logging is disabled.
   bool Update(const std::string &characteristic_id, bool failing,
               bool error_logging_enabled) {
-    std::lock_guard<std::mutex> lock(mutex_);
+    std::lock_guard lock(mutex_);
     if (failing) {
       return error_logging_enabled && failing_.insert(characteristic_id).second;
     }
@@ -32,7 +32,7 @@ public:
   // Number of characteristics currently recorded as failing. Only the tests
   // need this: it shows successful updates do not accumulate entries.
   std::size_t failing_count() const {
-    std::lock_guard<std::mutex> lock(mutex_);
+    std::lock_guard lock(mutex_);
     return failing_.size();
   }
 

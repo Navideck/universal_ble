@@ -33,10 +33,10 @@ public:
     Signal(const Signal &) = delete;
     Signal &operator=(const Signal &) = delete;
 
-    HANDLE handle() const { return handle_; }
+    [[nodiscard]] HANDLE handle() const { return handle_; }
     // An event that could not be created counts as set, so nothing waits on
     // it forever.
-    bool IsSet() const {
+    [[nodiscard]] bool IsSet() const {
       return handle_ == nullptr ||
              WaitForSingleObject(handle_, 0) == WAIT_OBJECT_0;
     }
@@ -50,7 +50,7 @@ public:
     HANDLE handle_;
   };
 
-  Reservation Reserve(uint64_t address) {
+  [[nodiscard]] Reservation Reserve(uint64_t address) {
     // Forget addresses whose closes have all finished, so addresses that are
     // never connected again do not accumulate.
     for (auto it = closing_.begin(); it != closing_.end();) {
@@ -65,19 +65,18 @@ public:
       return existing;
     }
     auto released = std::make_shared<Signal>();
-    Reservation reservation(new char, [released](void *token) {
-      delete static_cast<char *>(token);
-      released->Set();
-    });
-    slot = {reservation, released};
+    Reservation reservation = std::make_shared<Releaser>(released);
+    slot = {reservation, std::move(released)};
     return reservation;
   }
 
-  bool IsClosing(uint64_t address) { return Released(address) != nullptr; }
+  [[nodiscard]] bool IsClosing(uint64_t address) {
+    return Released(address) != nullptr;
+  }
 
   // The signal of the address's closing period, or nullptr when it is not
   // closing. Holding the result keeps the event valid.
-  std::shared_ptr<const Signal> Released(uint64_t address) {
+  [[nodiscard]] std::shared_ptr<const Signal> Released(uint64_t address) {
     const auto it = closing_.find(address);
     if (it == closing_.end()) {
       return nullptr;
@@ -89,9 +88,15 @@ public:
     return it->second.released;
   }
 
-  size_t TrackedAddresses() const { return closing_.size(); }
+  [[nodiscard]] size_t TrackedAddresses() const { return closing_.size(); }
 
 private:
+  // What a Reservation holds: sets the signal once its last copy is gone.
+  struct Releaser {
+    std::shared_ptr<const Signal> released;
+    ~Releaser() { released->Set(); }
+  };
+
   struct Slot {
     std::weak_ptr<void> reservation;
     std::shared_ptr<const Signal> released;
