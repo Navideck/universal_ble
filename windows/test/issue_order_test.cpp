@@ -133,6 +133,24 @@ int main() {
     CHECK(second.Pending() == nullptr);
   }
 
+  // A request that gives up while an earlier one is stalled releases its
+  // event at once, and the requests after it still wait for the stalled one.
+  {
+    IssueOrder order;
+    auto stalled = order.Take();
+    std::weak_ptr<const IssueOrder::Event> event;
+    {
+      auto timed_out = order.Take();
+      event = timed_out.Pending();
+      CHECK(!event.expired());
+    }
+    CHECK(event.expired());
+    auto next = order.Take();
+    CHECK(next.Pending() != nullptr);
+    stalled.Issued();
+    CHECK(next.Pending() == nullptr);
+  }
+
   // A turn taken after every earlier request was issued does not wait.
   {
     IssueOrder order;

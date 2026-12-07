@@ -8,11 +8,6 @@
 #include "universal_ble_filter_util.h"
 
 namespace universal_ble {
-namespace {
-
-constexpr wchar_t kDeviceAddressKey[] = L"System.Devices.Aep.DeviceAddress";
-
-}  // namespace
 
 std::optional<FlutterError> UniversalBlePlugin::StartScan(
     const UniversalScanFilter *filter,
@@ -289,6 +284,11 @@ void UniversalBlePlugin::ReportScanResultLocked(
 // BluetoothLEDevice reads Windows' own record and starts no inquiry, so it
 // usually answers at once. The hold ends at the deadline all the same: if
 // the lookup is slow, the device's next packet is reported meanwhile.
+//
+// The result is reported after the lookup, not at the deadline: reporting
+// at the deadline was tried, and the HIL test "discovers the named
+// peripheral" then saw the device with no name. That peripheral sends its
+// name only in its scan response, which Windows had not yet handed over.
 fire_and_forget UniversalBlePlugin::ReportHeldScanResultAsync(
     std::string device_id, const uint64_t scan_generation) {
   constexpr auto kScanResponseWait = std::chrono::milliseconds(500);

@@ -97,6 +97,7 @@ void UniversalBlePlugin::StartConnect(
     connection = std::make_shared<Connection>(
         bluetooth_address, ++next_connect_generation_, auto_connect);
     connections_.emplace(bluetooth_address, connection);
+    latest_generations_[bluetooth_address] = connection->generation;
   }
   CloseConnection(bluetooth_address, std::move(stale),
                   std::move(stale_reservation));
@@ -119,7 +120,8 @@ std::optional<FlutterError> UniversalBlePlugin::Disconnect(
     if (it != connections_.end()) {
       closing = TakeLocked(it->second, reservation);
     }
-    NotifyConnectionChanged(address, false, std::nullopt, 0);
+    NotifyConnectionChanged(address, false, std::nullopt,
+                            LatestGenerationLocked(address), true);
   }
   CloseConnection(address, std::move(closing), std::move(reservation));
   return std::nullopt;
@@ -167,12 +169,18 @@ IssueOrder::Turn UniversalBlePlugin::TakeIssueTurn(const LiveConnection &live) {
 
 void UniversalBlePlugin::NotifyConnectionChanged(
     const uint64_t bluetooth_address, const bool connected,
-    std::optional<std::string> error, const uint64_t expected_generation) {
+    std::optional<std::string> error, const uint64_t generation,
+    const bool removed) {
   ui_thread_handler_.Post([this, bluetooth_address, connected,
-                           error = std::move(error), expected_generation] {
+                           error = std::move(error), generation, removed] {
     {
       std::lock_guard lock(connections_mutex_);
-      if (CurrentGenerationLocked(bluetooth_address) != expected_generation) {
+      const auto it = connections_.find(bluetooth_address);
+      const bool current =
+          LatestGenerationLocked(bluetooth_address) == generation &&
+          (removed ||
+           (it != connections_.end() && it->second->generation == generation));
+      if (!current) {
         UniversalBleLogger::LogDebug(
             "Ignoring a queued connection event for an earlier connection");
         return;
@@ -186,10 +194,10 @@ void UniversalBlePlugin::NotifyConnectionChanged(
   });
 }
 
-uint64_t UniversalBlePlugin::CurrentGenerationLocked(
+uint64_t UniversalBlePlugin::LatestGenerationLocked(
     const uint64_t bluetooth_address) const {
-  const auto it = connections_.find(bluetooth_address);
-  return it == connections_.end() ? 0 : it->second->generation;
+  const auto it = latest_generations_.find(bluetooth_address);
+  return it == latest_generations_.end() ? 0 : it->second;
 }
 
 ConnectionObjects UniversalBlePlugin::TakeLocked(
@@ -222,7 +230,8 @@ void UniversalBlePlugin::FailConnection(
       }
       UniversalBleLogger::LogError(error);
       closing = TakeLocked(connection, reservation);
-      NotifyConnectionChanged(connection->address, false, error, 0);
+      NotifyConnectionChanged(connection->address, false, error,
+                              connection->generation, true);
     }
     CloseConnection(connection->address, std::move(closing),
                     std::move(reservation));
@@ -489,7 +498,7 @@ fire_and_forget UniversalBlePlugin::ConfirmLinkAsync(
         connection->connected = true;
         UniversalBleLogger::LogInfo("ConnectionLog: Connected");
         NotifyConnectionChanged(connection->address, true, std::nullopt,
-                                connection->generation);
+                                connection->generation, false);
         co_return;
       }
     }
@@ -552,10 +561,11 @@ void UniversalBlePlugin::ConnectionStatusChanged(
         // Looked up again once the link is back.
         forgotten = connection->characteristics.Clear();
         NotifyConnectionChanged(connection->address, false, std::nullopt,
-                                connection->generation);
+                                connection->generation, false);
       } else {
         closing = TakeLocked(connection, reservation);
-        NotifyConnectionChanged(connection->address, false, std::nullopt, 0);
+        NotifyConnectionChanged(connection->address, false, std::nullopt,
+                                connection->generation, true);
       }
     }
     if (status == BluetoothConnectionStatus::Connected) {

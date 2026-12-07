@@ -289,11 +289,42 @@ GattFailure(const std::shared_ptr<Connection> &connection, const uint64_t link,
 // going out after disconnect() or shutdown closed the connection, while its
 // objects are still being closed, or on the link Windows re-established
 // after a drop, which Dart has been told is a new one.
+//
+// The check and the send are deliberately not under one lock. The lock would
+// be connections_mutex_, held across a WinRT call that can block, while the
+// drop handler and every request to every device wait on it. And it would
+// not close the gap: Windows drops and re-establishes the link on its own,
+// before the plugin handles the drop, so a request can still go out on a new
+// link. A lock orders the send against the plugin's handling, not the drop.
 inline void ThrowIfLinkGone(const Connection &connection,
                             const uint64_t link) {
   if (connection.closed.load() || connection.link.load() != link) {
     throw create_flutter_error(UniversalBleErrorCode::kDeviceDisconnected,
                                "Device disconnected");
+  }
+}
+
+// Sends a request in its turn: the link is checked right before, and the
+// requests after it are let go right after, so they reach the device in the
+// order the app made them.
+template <typename Send>
+[[nodiscard]] auto IssueInTurn(IssueOrder::Turn &turn,
+                               const Connection &connection,
+                               const uint64_t link, Send send) {
+  ThrowIfLinkGone(connection, link);
+  auto operation = send();
+  turn.Issued();
+  return operation;
+}
+
+// Fails a request whose characteristic lacks the property it needs.
+inline void ThrowUnlessSupported(const GattCharacteristic &characteristic,
+                                 const GattCharacteristicProperties property,
+                                 const UniversalBleErrorCode code,
+                                 const char *message) {
+  if ((characteristic.CharacteristicProperties() & property) ==
+      GattCharacteristicProperties::None) {
+    throw create_flutter_error(code, message);
   }
 }
 
@@ -334,6 +365,12 @@ inline std::string to_lower_case(std::string value) {
       [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
   return value;
 }
+
+// The DeviceInformation property holding a device's Bluetooth address, as
+// "xx:xx:xx:xx:xx:xx". Requested explicitly; FindAllAsync and CreateWatcher
+// do not include it otherwise.
+inline constexpr wchar_t kDeviceAddressKey[] =
+    L"System.Devices.Aep.DeviceAddress";
 
 [[nodiscard]] inline IPropertyValue lookup_i_property_value(
     const IMapView<hstring, IInspectable> &properties, const hstring &key,

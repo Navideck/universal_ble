@@ -5,6 +5,7 @@
 #include <memory>
 #include <mutex>
 #include <set>
+#include <stdexcept>
 #include <utility>
 
 #include "address_cleanup_gate.h"
@@ -39,6 +40,10 @@ private:
 
     void Finish(uint64_t ticket) {
       std::lock_guard lock(mutex);
+      // A request that failed before its turn, timed out for one, no longer
+      // waits: its event is released now, not once the requests before it
+      // are out, so a stalled request does not hold one per later failure.
+      waiting.erase(ticket);
       finished.insert(ticket);
       while (finished.erase(released) > 0) {
         ++released;
@@ -113,9 +118,14 @@ public:
       ++state_->next;
       return Turn(state_, ticket, nullptr);
     }
-    // Allocated before the ticket is taken: a ticket taken without a Turn
-    // would hold up every request after it.
+    // Created before the ticket is taken: a ticket taken without a Turn
+    // would hold up every request after it. An event that could not be
+    // created would read as set and let this request pass those before it,
+    // so the request fails instead.
     auto turn = std::make_shared<Event>();
+    if (turn->handle() == nullptr) {
+      throw std::runtime_error("Could not create the request's turn event");
+    }
     state_->waiting.emplace(ticket, turn);
     ++state_->next;
     return Turn(state_, ticket, std::move(turn));

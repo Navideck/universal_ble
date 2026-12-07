@@ -465,7 +465,9 @@ void UniversalBlePlugin::RadioStateChanged(const Radio &sender,
 // `with_services`, only those with one of them in Windows' GATT cache.
 //
 // Like every call that creates a BluetoothLEDevice, it runs on the thread
-// pool (see ConnectAsync).
+// pool (see ConnectAsync), and opens each device by its address, as connect()
+// does. FromIdAsync is documented as needing the UI thread, to ask the user
+// for consent; FromBluetoothAddressAsync has no such requirement.
 fire_and_forget UniversalBlePlugin::GetSystemDevicesAsync(
     std::vector<std::string> with_services,
     std::function<void(ErrorOr<flutter::EncodableList> reply)> result) {
@@ -481,12 +483,28 @@ fire_and_forget UniversalBlePlugin::GetSystemDevicesAsync(
     auto selector = BluetoothLEDevice::GetDeviceSelectorFromConnectionStatus(
         BluetoothConnectionStatus::Connected);
     DeviceInformationCollection devices =
-        co_await DeviceInformation::FindAllAsync(selector);
+        co_await DeviceInformation::FindAllAsync(selector, {kDeviceAddressKey});
     auto results = flutter::EncodableList();
     for (auto &&device_info : devices) {
       try {
+        const auto properties = device_info.Properties();
+        if (!properties.HasKey(kDeviceAddressKey))
+          continue;
+        const auto address = lookup_i_property_value(
+            properties, kDeviceAddressKey, "DeviceAddress", "GetSystemDevices");
+        if (!address)
+          continue;
+        const auto bluetooth_address =
+            parse_mac_address(to_string(address.GetString()));
+        if (!bluetooth_address)
+          continue;
         BluetoothLEDevice device =
-            co_await BluetoothLEDevice::FromIdAsync(device_info.Id());
+            co_await BluetoothLEDevice::FromBluetoothAddressAsync(
+                *bluetooth_address);
+        // Null for a device Windows cannot open. Calling it would fault, which
+        // the catch below does not stop.
+        if (!device)
+          continue;
         auto device_id = mac_address_to_str(device.BluetoothAddress());
         // Filter by services
         bool include_device = true;

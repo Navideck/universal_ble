@@ -146,9 +146,12 @@ struct Connection {
   // an autoConnect connection is down and Windows re-establishes it
   // (GattSession.MaintainConnection).
   bool connected = false;
-  // Counts the link drops of an autoConnect connection. A request admitted,
-  // or a subscription made, while one link was up neither goes out on nor
-  // reports from the next. Readable without the lock.
+  // Counts the link drops of an autoConnect connection, as the plugin handles
+  // them (ConnectionStatusChanged). A request admitted on one link checks it
+  // right before it is sent and fails if it has changed, and a notification
+  // made on one is not delivered once it has. A drop not yet handled at that
+  // check, or a request already sent, is beyond it: Windows may send such a
+  // request on the re-established link. Readable without the lock.
   std::atomic<uint64_t> link{0};
   // Set when the record leaves the plugin's map, which it is in exactly
   // while this is false. Readable without the lock.
@@ -187,6 +190,21 @@ struct LiveConnection {
   BluetoothLEDevice device{nullptr};
   GattSession session{nullptr};
   uint64_t link = 0;
+};
+
+// A read or write of a characteristic, or of one of its descriptors
+// (`descriptor` set), and how it is logged and reported.
+struct GattRequest {
+  std::string device_id;
+  std::string service;
+  std::string characteristic;
+  std::string descriptor;
+  // The log line, as every platform writes it: "<tag> -> <target><detail>".
+  const char *tag = "";
+  std::string detail;
+  // Name the request in logs and errors: "ReadValue", "read".
+  const char *context = "";
+  const char *activity = "";
 };
 
 // A characteristic of a service the peripheral role publishes.
@@ -273,6 +291,9 @@ private:
   // One record per address, and the records' fields: connections_mutex_.
   std::unordered_map<uint64_t, std::shared_ptr<Connection>> connections_{};
   uint64_t next_connect_generation_ = 0;
+  // The generation of each address's latest connect(), kept after its record
+  // is removed, so a queued event of an earlier connect() is told apart.
+  std::unordered_map<uint64_t, uint64_t> latest_generations_{};
   std::mutex connections_mutex_;
   // State of the current scan, guarded by scan_mutex_. Each start or stop
   // begins a new generation; packets from a retired watcher, lookups made for
@@ -332,8 +353,9 @@ private:
   enum class LinkCheck { kNewLink, kExistingLink };
   fire_and_forget ConfirmLinkAsync(std::shared_ptr<Connection> connection,
                                    LinkCheck check);
-  // Requires connections_mutex_. 0 when the address has no record.
-  [[nodiscard]] uint64_t CurrentGenerationLocked(
+  // Requires connections_mutex_. The generation of the address's latest
+  // connect(), whether or not its record is still there; 0 before the first.
+  [[nodiscard]] uint64_t LatestGenerationLocked(
       uint64_t bluetooth_address) const;
   // Requires connections_mutex_. Removes the record and hands back what has
   // to be closed. Takes its own reference: the caller's may be the one in
@@ -345,11 +367,13 @@ private:
   // failure.
   void FailConnection(const std::shared_ptr<Connection> &connection,
                       const std::string &error) noexcept;
-  // Posts a connection event, delivered only if the address is still at
-  // `expected_generation` then (0: no record).
+  // Posts a connection event of the connect() of `generation`. An event that
+  // ended that connect() (`removed`: its record is gone) is delivered only
+  // if no later connect() for the address started meanwhile; any other only
+  // while that connect()'s record is still the address's.
   void NotifyConnectionChanged(uint64_t bluetooth_address, bool connected,
                                std::optional<std::string> error,
-                               uint64_t expected_generation);
+                               uint64_t generation, bool removed);
   void ConnectionStatusChanged(const std::weak_ptr<Connection> &connection,
                                const BluetoothLEDevice &sender);
   fire_and_forget RefreshSubscriptionsAsync(
@@ -389,21 +413,10 @@ private:
       const std::string &characteristic_id,
       const GattValueChangedEventArgs &args);
 
-  fire_and_forget ReadValueAsync(
-      std::string device_id, std::string service, std::string characteristic,
-      std::function<void(ErrorOr<std::vector<uint8_t>> reply)> result);
-  fire_and_forget WriteValueAsync(
-      std::string device_id, std::string service, std::string characteristic,
-      std::vector<uint8_t> value, BleOutputProperty ble_output_property,
-      std::function<void(std::optional<FlutterError> reply)> result);
-  fire_and_forget ReadDescriptorValueAsync(
-      std::string device_id, std::string service, std::string characteristic,
-      std::string descriptor,
-      std::function<void(ErrorOr<std::vector<uint8_t>> reply)> result);
-  fire_and_forget WriteDescriptorValueAsync(
-      std::string device_id, std::string service, std::string characteristic,
-      std::string descriptor, std::vector<uint8_t> value,
-      std::function<void(std::optional<FlutterError> reply)> result);
+  // Defined in gatt_client.cpp, its only user.
+  template <typename Target, typename Check, typename Send, typename Result>
+  fire_and_forget GattRequestAsync(GattRequest request, Check check, Send send,
+                                   std::function<void(Result)> result);
   fire_and_forget SetNotifiableAsync(
       std::string device_id, std::string service, std::string characteristic,
       BleInputProperty ble_input_property,
