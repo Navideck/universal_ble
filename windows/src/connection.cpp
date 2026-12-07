@@ -158,10 +158,11 @@ LiveConnection UniversalBlePlugin::RequireLive(const std::string &device_id) {
   return live;
 }
 
-IssueOrder::Turn UniversalBlePlugin::TakeIssueTurn(
-    const std::shared_ptr<Connection> &connection) {
+IssueOrder::Turn UniversalBlePlugin::TakeIssueTurn(const LiveConnection &live) {
   std::lock_guard lock(connections_mutex_);
-  return connection->issue_order.Take();
+  // Under the lock that a drop replaces the order under.
+  ThrowIfLinkGone(*live.connection, live.link);
+  return live.connection->issue_order.Take();
 }
 
 void UniversalBlePlugin::NotifyConnectionChanged(
@@ -546,6 +547,7 @@ void UniversalBlePlugin::ConnectionStatusChanged(
         // Before the disconnect is posted, so no notification of the old
         // link is delivered after it.
         ++connection->link;
+        connection->issue_order = IssueOrder();
         dropped.swap(connection->objects.subscriptions);
         // Looked up again once the link is back.
         forgotten = connection->characteristics.Clear();

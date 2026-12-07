@@ -101,9 +101,17 @@ void UniversalBlePlugin::GetBluetoothAvailabilityState(
     } else {
       result(AvailabilityState::kUnsupported);
     }
-  } else {
-    result(get_availability_state_from_radio(bluetooth_radio_.State()));
+    return;
   }
+  // A WinRT error must not leave a channel handler: Pigeon's handlers catch
+  // std::exception only, and hresult_error is not one.
+  ErrorOr<AvailabilityState> state = AvailabilityState::kUnknown;
+  try {
+    state = get_availability_state_from_radio(bluetooth_radio_.State());
+  } catch (...) {
+    state = CurrentExceptionAsFlutterError();
+  }
+  result(std::move(state));
 }
 
 void UniversalBlePlugin::EnableBluetooth(

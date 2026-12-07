@@ -267,13 +267,16 @@ void ThrowIfFailed(std::string_view context, const std::string &target,
                                               result.ProtocolError());
 }
 
-// The error for the exception being handled by a GATT operation on
-// `connection`: a closed connection reports the disconnect, which is what
-// made the operation fail. Call only from inside a catch block.
+// The error for the exception being handled by a GATT operation admitted on
+// `link` of `connection`: once the connection is closed, or that link has
+// dropped, the disconnect is reported, as it is what made the operation
+// fail. An operation that succeeded is not turned into a failure. Call only
+// from inside a catch block.
 [[nodiscard]] inline FlutterError
-GattFailure(const std::shared_ptr<Connection> &connection,
+GattFailure(const std::shared_ptr<Connection> &connection, const uint64_t link,
             std::string_view activity) {
-  if (connection && connection->closed.load()) {
+  if (connection &&
+      (connection->closed.load() || connection->link.load() != link)) {
     return create_flutter_error(
         UniversalBleErrorCode::kDeviceDisconnected,
         "Device disconnected during " + std::string(activity));
@@ -281,15 +284,16 @@ GattFailure(const std::shared_ptr<Connection> &connection,
   return CurrentExceptionAsFlutterError();
 }
 
-// Called right before a request goes out. An autoConnect link that dropped
-// after the request was admitted fails it rather than sending it on the
-// link Windows re-established, which Dart has been told is a new one.
-inline void ThrowIfLinkDropped(const Connection &connection,
-                               const uint64_t link) {
-  if (connection.link.load() != link) {
-    throw create_flutter_error(
-        UniversalBleErrorCode::kDeviceDisconnected,
-        "Device disconnected before the request was sent");
+// Called right before a request goes out, and wherever work started on one
+// link must not carry on. A request admitted on `link` fails rather than
+// going out after disconnect() or shutdown closed the connection, while its
+// objects are still being closed, or on the link Windows re-established
+// after a drop, which Dart has been told is a new one.
+inline void ThrowIfLinkGone(const Connection &connection,
+                            const uint64_t link) {
+  if (connection.closed.load() || connection.link.load() != link) {
+    throw create_flutter_error(UniversalBleErrorCode::kDeviceDisconnected,
+                               "Device disconnected");
   }
 }
 

@@ -8,22 +8,27 @@ namespace universal_ble {
 
 ErrorOr<PeripheralAdvertisingState> UniversalBlePlugin::GetAdvertisingState() {
   std::lock_guard lock(peripheral_mutex_);
-  if (advertisement_publisher_) {
-    switch (advertisement_publisher_.Status()) {
-      case BluetoothLEAdvertisementPublisherStatus::Started:
-        return PeripheralAdvertisingState::kAdvertising;
-      case BluetoothLEAdvertisementPublisherStatus::Aborted:
-        return PeripheralAdvertisingState::kError;
-      default:
-        return PeripheralAdvertisingState::kIdle;
+  try {
+    if (advertisement_publisher_) {
+      switch (advertisement_publisher_.Status()) {
+        case BluetoothLEAdvertisementPublisherStatus::Started:
+          return PeripheralAdvertisingState::kAdvertising;
+        case BluetoothLEAdvertisementPublisherStatus::Aborted:
+          return PeripheralAdvertisingState::kError;
+        default:
+          return PeripheralAdvertisingState::kIdle;
+      }
     }
+    if (peripheral_service_provider_map_.empty()) {
+      return PeripheralAdvertisingState::kIdle;
+    }
+    return ArePeripheralAdvertisingTargetsStarted()
+               ? PeripheralAdvertisingState::kAdvertising
+               : PeripheralAdvertisingState::kIdle;
+  } catch (...) {
+    // Pigeon's handlers catch std::exception only.
+    return CurrentExceptionAsFlutterError();
   }
-  if (peripheral_service_provider_map_.empty()) {
-    return PeripheralAdvertisingState::kIdle;
-  }
-  return ArePeripheralAdvertisingTargetsStarted()
-             ? PeripheralAdvertisingState::kAdvertising
-             : PeripheralAdvertisingState::kIdle;
 }
 
 ErrorOr<PeripheralReadinessState> UniversalBlePlugin::GetReadinessState() {
@@ -36,10 +41,14 @@ ErrorOr<PeripheralReadinessState> UniversalBlePlugin::GetReadinessState() {
   if (!peripheral_role_supported_.value_or(true)) {
     return PeripheralReadinessState::kUnsupported;
   }
-  if (bluetooth_radio_.State() != RadioState::On) {
-    return PeripheralReadinessState::kBluetoothOff;
+  try {
+    return bluetooth_radio_.State() == RadioState::On
+               ? PeripheralReadinessState::kReady
+               : PeripheralReadinessState::kBluetoothOff;
+  } catch (...) {
+    // Pigeon's handlers catch std::exception only.
+    return CurrentExceptionAsFlutterError();
   }
-  return PeripheralReadinessState::kReady;
 }
 
 fire_and_forget UniversalBlePlugin::LoadPeripheralSupportAsync() {
@@ -115,6 +124,7 @@ std::optional<FlutterError> UniversalBlePlugin::RemoveService(
 
 std::optional<FlutterError> UniversalBlePlugin::ClearServices() {
   std::lock_guard lock(peripheral_mutex_);
+  ++peripheral_services_cleared_;
   for (const auto &[_, gatt_service_object] :
        peripheral_service_provider_map_) {
     DisposePeripheralServiceProvider(gatt_service_object.get());
@@ -490,6 +500,11 @@ fire_and_forget UniversalBlePlugin::PeripheralAddServiceAsync(
     co_return;
   const auto service_uuid = service.uuid();
   std::optional<std::string> error;
+  uint64_t services_cleared = 0;
+  {
+    std::lock_guard lock(peripheral_mutex_);
+    services_cleared = peripheral_services_cleared_;
+  }
   try {
     const auto provider_result = co_await Unleased(
         plugin, GattServiceProvider::CreateAsync(uuid_to_guid(service_uuid)));
@@ -599,6 +614,11 @@ fire_and_forget UniversalBlePlugin::PeripheralAddServiceAsync(
             }));
     {
       std::lock_guard lock(peripheral_mutex_);
+      if (peripheral_services_cleared_ != services_cleared) {
+        DisposePeripheralServiceProvider(provider.get());
+        throw std::runtime_error(
+            "clearServices was called while the service was being added");
+      }
       const auto key = guid_to_uuid(provider->obj.Service().Uuid());
       const auto existing = peripheral_service_provider_map_.find(key);
       if (existing != peripheral_service_provider_map_.end()) {
@@ -633,82 +653,89 @@ fire_and_forget UniversalBlePlugin::PeripheralSubscribedClientsChanged(
   ScopedLease plugin(callback_operations_);
   if (!plugin.Acquire())
     co_return;
-  const auto characteristic_id = guid_to_uuid(local_char.Uuid());
-  IVectorView<GattSubscribedClient> current_clients = nullptr;
-  IVectorView<GattSubscribedClient> old_clients = nullptr;
-  {
-    std::lock_guard lock(peripheral_mutex_);
-    auto *characteristic_object =
-        FindPeripheralGattCharacteristicObject(characteristic_id);
-    if (characteristic_object == nullptr) {
-      co_return;
-    }
-    current_clients = local_char.SubscribedClients();
-    old_clients = characteristic_object->stored_clients;
-    characteristic_object->stored_clients = current_clients;
-  }
-
-  for (uint32_t i = 0; i < current_clients.Size(); ++i) {
-    auto client = current_clients.GetAt(i);
-    bool found = false;
-    for (uint32_t j = 0; j < old_clients.Size(); ++j) {
-      if (old_clients.GetAt(j) == client) {
-        found = true;
-        break;
-      }
-    }
-    if (!found) {
-      const auto device_id =
-          ParsePeripheralBluetoothClientId(client.Session().DeviceId().Id());
-      std::string device_name;
-      try {
-        const auto device_info = co_await Unleased(
-            plugin, DeviceInformation::CreateFromIdAsync(
-                        client.Session().DeviceId().Id()));
-        device_name = winrt::to_string(device_info.Name());
-      } catch (const PluginGone &) {
+  // Any exception leaving a fire_and_forget coroutine ends the process, and
+  // a client's session can fail while the client disconnects.
+  try {
+    const auto characteristic_id = guid_to_uuid(local_char.Uuid());
+    IVectorView<GattSubscribedClient> current_clients = nullptr;
+    IVectorView<GattSubscribedClient> old_clients = nullptr;
+    {
+      std::lock_guard lock(peripheral_mutex_);
+      auto *characteristic_object =
+          FindPeripheralGattCharacteristicObject(characteristic_id);
+      if (characteristic_object == nullptr) {
         co_return;
-      } catch (...) {
-        // The name is optional.
       }
-      PostPeripheralReport(
-          [device_id, characteristic_id,
-           device_name](UniversalBlePeripheralCallback *peripheral_channel) {
-            const std::string *name_ptr =
-                device_name.empty() ? nullptr : &device_name;
-            peripheral_channel->OnCharacteristicSubscriptionChange(
-                device_id, characteristic_id, nullptr, true, name_ptr, SuccessCallback,
-                ErrorCallback);
-          });
-      const int64_t mtu = client.Session().MaxPduSize();
-      PostPeripheralReport(
-          [device_id, mtu](UniversalBlePeripheralCallback *peripheral_channel) {
-            peripheral_channel->OnMtuChange(device_id, mtu, SuccessCallback,
-                                            ErrorCallback);
-          });
+      current_clients = local_char.SubscribedClients();
+      old_clients = characteristic_object->stored_clients;
+      characteristic_object->stored_clients = current_clients;
     }
-  }
 
-  for (uint32_t i = 0; i < old_clients.Size(); ++i) {
-    auto client = old_clients.GetAt(i);
-    bool found = false;
-    for (uint32_t j = 0; j < current_clients.Size(); ++j) {
-      if (current_clients.GetAt(j) == client) {
-        found = true;
-        break;
+    for (uint32_t i = 0; i < current_clients.Size(); ++i) {
+      auto client = current_clients.GetAt(i);
+      bool found = false;
+      for (uint32_t j = 0; j < old_clients.Size(); ++j) {
+        if (old_clients.GetAt(j) == client) {
+          found = true;
+          break;
+        }
+      }
+      if (!found) {
+        const auto device_id =
+            ParsePeripheralBluetoothClientId(client.Session().DeviceId().Id());
+        std::string device_name;
+        try {
+          const auto device_info = co_await Unleased(
+              plugin, DeviceInformation::CreateFromIdAsync(
+                          client.Session().DeviceId().Id()));
+          device_name = winrt::to_string(device_info.Name());
+        } catch (const PluginGone &) {
+          co_return;
+        } catch (...) {
+          // The name is optional.
+        }
+        PostPeripheralReport(
+            [device_id, characteristic_id,
+             device_name](UniversalBlePeripheralCallback *peripheral_channel) {
+              const std::string *name_ptr =
+                  device_name.empty() ? nullptr : &device_name;
+              peripheral_channel->OnCharacteristicSubscriptionChange(
+                  device_id, characteristic_id, nullptr, true, name_ptr, SuccessCallback,
+                  ErrorCallback);
+            });
+        const int64_t mtu = client.Session().MaxPduSize();
+        PostPeripheralReport(
+            [device_id, mtu](UniversalBlePeripheralCallback *peripheral_channel) {
+              peripheral_channel->OnMtuChange(device_id, mtu, SuccessCallback,
+                                              ErrorCallback);
+            });
       }
     }
-    if (!found) {
-      const auto device_id =
-          ParsePeripheralBluetoothClientId(client.Session().DeviceId().Id());
-      PostPeripheralReport(
-          [device_id, characteristic_id](
-              UniversalBlePeripheralCallback *peripheral_channel) {
-            peripheral_channel->OnCharacteristicSubscriptionChange(
-                device_id, characteristic_id, nullptr, false, nullptr, SuccessCallback,
-                ErrorCallback);
-          });
+
+    for (uint32_t i = 0; i < old_clients.Size(); ++i) {
+      auto client = old_clients.GetAt(i);
+      bool found = false;
+      for (uint32_t j = 0; j < current_clients.Size(); ++j) {
+        if (current_clients.GetAt(j) == client) {
+          found = true;
+          break;
+        }
+      }
+      if (!found) {
+        const auto device_id =
+            ParsePeripheralBluetoothClientId(client.Session().DeviceId().Id());
+        PostPeripheralReport(
+            [device_id, characteristic_id](
+                UniversalBlePeripheralCallback *peripheral_channel) {
+              peripheral_channel->OnCharacteristicSubscriptionChange(
+                  device_id, characteristic_id, nullptr, false, nullptr, SuccessCallback,
+                  ErrorCallback);
+            });
+      }
     }
+  } catch (const PluginGone &) {
+  } catch (...) {
+    LogCurrentException("PeripheralSubscribedClientsChanged");
   }
 }
 

@@ -17,12 +17,12 @@ constexpr wchar_t kDeviceAddressKey[] = L"System.Devices.Aep.DeviceAddress";
 std::optional<FlutterError> UniversalBlePlugin::StartScan(
     const UniversalScanFilter *filter,
     const UniversalScanConfig * /*config*/) {
-  if (!bluetooth_radio_ || bluetooth_radio_.State() != RadioState::On) {
-    return create_flutter_error(UniversalBleErrorCode::kBluetoothNotAvailable,
-                                "Bluetooth is not available");
-  }
-
   try {
+    if (!bluetooth_radio_ || bluetooth_radio_.State() != RadioState::On) {
+      return create_flutter_error(
+          UniversalBleErrorCode::kBluetoothNotAvailable,
+          "Bluetooth is not available");
+    }
     DisposeAdvertisementWatcher();
     uint64_t scan_generation = 0;
     {
@@ -284,11 +284,11 @@ void UniversalBlePlugin::ReportScanResultLocked(
 // Reports a held advertisement whose scan response did not come in time.
 //
 // Windows can go seconds without handing the watcher a device's scan
-// response, so a result still without a name is then reported again with
-// the name Windows keeps for the device from the scan responses it did see.
-// Creating the BluetoothLEDevice reads Windows' own record and starts no
-// inquiry, but it is not waited for before the first report, so a slow one
-// cannot hold the device's results back.
+// response, so a result still without a name takes the one Windows keeps
+// for the device from the scan responses it did see. Creating the
+// BluetoothLEDevice reads Windows' own record and starts no inquiry, so it
+// usually answers at once. The hold ends at the deadline all the same: if
+// the lookup is slow, the device's next packet is reported meanwhile.
 fire_and_forget UniversalBlePlugin::ReportHeldScanResultAsync(
     std::string device_id, const uint64_t scan_generation) {
   constexpr auto kScanResponseWait = std::chrono::milliseconds(500);
@@ -310,9 +310,10 @@ fire_and_forget UniversalBlePlugin::ReportHeldScanResultAsync(
           it->second.wait != ScanResponseWait::kHeld)
         co_return;
       it->second.wait = ScanResponseWait::kDone;
-      ReportScanResultLocked(it->second.result);
-      if (has_name(it->second))
+      if (has_name(it->second)) {
+        ReportScanResultLocked(it->second.result);
         co_return;
+      }
     }
     std::string name;
     try {
@@ -324,16 +325,16 @@ fire_and_forget UniversalBlePlugin::ReportHeldScanResultAsync(
     } catch (const hresult_error &) {
       LogCurrentException("ReportHeldScanResult name");
     }
-    if (name.empty())
-      co_return;
     std::lock_guard lock(scan_mutex_);
     if (scan_generation != scan_generation_)
       co_return;
-    // A packet that brought a name meanwhile has been reported with it.
     const auto it = scan_records_.find(device_id);
-    if (it == scan_records_.end() || has_name(it->second))
+    if (it == scan_records_.end())
       co_return;
-    it->second.result.set_name(name);
+    // Kept for the device's later results too. A name a packet brought
+    // meanwhile wins.
+    if (!name.empty() && !has_name(it->second))
+      it->second.result.set_name(name);
     ReportScanResultLocked(it->second.result);
   } catch (const PluginGone &) {
   } catch (...) {

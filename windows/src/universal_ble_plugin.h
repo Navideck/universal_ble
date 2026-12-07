@@ -160,6 +160,9 @@ struct Connection {
   // Numbers the CCCD writes, for Subscription::operation.
   uint64_t next_operation = 0;
   // Reads, writes, descriptor accesses and CCCD writes go out in call order.
+  // Each link has its own: a drop replaces it, so a request of the old link
+  // still waiting on a lookup cannot hold up the requests of the next one.
+  // Turns already taken keep the old order.
   IssueOrder issue_order;
   // Not guarded by connections_mutex_; see CharacteristicCache.
   CharacteristicCache characteristics;
@@ -369,10 +372,11 @@ private:
   // unrelated GATT status. A status read that throws counts as connected:
   // the operation itself reports the real error.
   [[nodiscard]] LiveConnection RequireLive(const std::string &device_id);
-  // A place in the connection's request order. Take it on the platform
-  // thread, where requests arrive in call order.
-  [[nodiscard]] IssueOrder::Turn
-  TakeIssueTurn(const std::shared_ptr<Connection> &connection);
+  // A place in the request order of the link `live` was admitted on. Take it
+  // on the platform thread, where requests arrive in call order. Throws when
+  // that link is gone, so a request admitted on it cannot hold up the next
+  // link's order.
+  [[nodiscard]] IssueOrder::Turn TakeIssueTurn(const LiveConnection &live);
   // A handler for a subscription made on `link` (Connection::link); it
   // reports nothing once that link has dropped.
   [[nodiscard]] event_token RegisterValueChangedHandler(
@@ -461,6 +465,9 @@ private:
   // Advertises manufacturer data without a service (StartAdvertising).
   BluetoothLEAdvertisementPublisher advertisement_publisher_{nullptr};
   event_token advertisement_publisher_status_token_{};
+  // Counts ClearServices calls, so an addService that was still being built
+  // when one came does not publish its service afterwards.
+  uint64_t peripheral_services_cleared_ = 0;
   std::mutex peripheral_mutex_;
 
   // Peripheral helpers

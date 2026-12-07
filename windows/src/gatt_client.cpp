@@ -77,11 +77,13 @@ fire_and_forget UniversalBlePlugin::ReadValueAsync(
   const auto target = device_id + " " + service + " " + characteristic;
   UniversalBleLogger::LogDebugWithTimestamp("READ -> " + target);
   std::shared_ptr<Connection> connection;
+  uint64_t link = 0;
   IssueOrder::Turn turn;
   try {
     const auto live = RequireLive(device_id);
     connection = live.connection;
-    turn = TakeIssueTurn(connection);
+    link = live.link;
+    turn = TakeIssueTurn(live);
     const CharacteristicKey key{service, characteristic};
     auto gatt_characteristic = CachedForTurn(turn, *connection, key);
     if (!gatt_characteristic) {
@@ -98,7 +100,7 @@ fire_and_forget UniversalBlePlugin::ReadValueAsync(
           UniversalBleErrorCode::kCharacteristicDoesNotSupportRead,
           "Characteristic does not support read");
     }
-    ThrowIfLinkDropped(*connection, live.link);
+    ThrowIfLinkGone(*connection, live.link);
     auto request =
         gatt_characteristic.ReadValueAsync(BluetoothCacheMode::Uncached);
     turn.Issued();
@@ -110,7 +112,7 @@ fire_and_forget UniversalBlePlugin::ReadValueAsync(
     safe_reply("ReadValue", result, to_bytevc(read.Value()));
   } catch (const PluginGone &) {
   } catch (...) {
-    safe_reply("ReadValue", result, GattFailure(connection, "read"));
+    safe_reply("ReadValue", result, GattFailure(connection, link, "read"));
   }
 }
 
@@ -126,11 +128,13 @@ fire_and_forget UniversalBlePlugin::WriteValueAsync(
       "WRITE -> " + target + " len=" + std::to_string(value.size()) +
       " property=" + std::to_string(static_cast<int>(ble_output_property)));
   std::shared_ptr<Connection> connection;
+  uint64_t link = 0;
   IssueOrder::Turn turn;
   try {
     const auto live = RequireLive(device_id);
     connection = live.connection;
-    turn = TakeIssueTurn(connection);
+    link = live.link;
+    turn = TakeIssueTurn(live);
     const CharacteristicKey key{service, characteristic};
     auto gatt_characteristic = CachedForTurn(turn, *connection, key);
     if (!gatt_characteristic) {
@@ -157,7 +161,7 @@ fire_and_forget UniversalBlePlugin::WriteValueAsync(
           UniversalBleErrorCode::kCharacteristicDoesNotSupportWrite,
           "Characteristic does not support Write");
     }
-    ThrowIfLinkDropped(*connection, live.link);
+    ThrowIfLinkGone(*connection, live.link);
     auto request = gatt_characteristic.WriteValueWithResultAsync(
         from_bytevc(value), without_response
                                 ? GattWriteOption::WriteWithoutResponse
@@ -171,7 +175,7 @@ fire_and_forget UniversalBlePlugin::WriteValueAsync(
     safe_reply("WriteValue", result, std::nullopt);
   } catch (const PluginGone &) {
   } catch (...) {
-    safe_reply("WriteValue", result, GattFailure(connection, "write"));
+    safe_reply("WriteValue", result, GattFailure(connection, link, "write"));
   }
 }
 
@@ -189,11 +193,13 @@ fire_and_forget UniversalBlePlugin::ReadDescriptorValueAsync(
       device_id + " " + service + " " + characteristic + " " + descriptor;
   UniversalBleLogger::LogDebugWithTimestamp("READ_DESCRIPTOR -> " + target);
   std::shared_ptr<Connection> connection;
+  uint64_t link = 0;
   IssueOrder::Turn turn;
   try {
     const auto live = RequireLive(device_id);
     connection = live.connection;
-    turn = TakeIssueTurn(connection);
+    link = live.link;
+    turn = TakeIssueTurn(live);
     co_await Unleased(plugin, winrt::resume_background());
     const auto lookup = std::make_shared<CharacteristicLookup>();
     co_await Unleased(plugin, ResolveCharacteristicAsync(
@@ -206,7 +212,7 @@ fire_and_forget UniversalBlePlugin::ReadDescriptorValueAsync(
     const auto gatt_descriptor = FirstDescriptorOrThrow(found, descriptor);
     if (!co_await Unleased(plugin, AwaitIssueTurnAsync(turn.Pending())))
       throw IssueTurnTimeout();
-    ThrowIfLinkDropped(*connection, live.link);
+    ThrowIfLinkGone(*connection, live.link);
     auto request = gatt_descriptor.ReadValueAsync(BluetoothCacheMode::Uncached);
     turn.Issued();
     const auto read = co_await Unleased(plugin, std::move(request));
@@ -217,7 +223,7 @@ fire_and_forget UniversalBlePlugin::ReadDescriptorValueAsync(
   } catch (const PluginGone &) {
   } catch (...) {
     safe_reply("ReadDescriptorValue", result,
-               GattFailure(connection, "descriptor read"));
+               GattFailure(connection, link, "descriptor read"));
   }
 }
 
@@ -233,11 +239,13 @@ fire_and_forget UniversalBlePlugin::WriteDescriptorValueAsync(
   UniversalBleLogger::LogDebugWithTimestamp(
       "WRITE_DESCRIPTOR -> " + target + " len=" + std::to_string(value.size()));
   std::shared_ptr<Connection> connection;
+  uint64_t link = 0;
   IssueOrder::Turn turn;
   try {
     const auto live = RequireLive(device_id);
     connection = live.connection;
-    turn = TakeIssueTurn(connection);
+    link = live.link;
+    turn = TakeIssueTurn(live);
     co_await Unleased(plugin, winrt::resume_background());
     const auto lookup = std::make_shared<CharacteristicLookup>();
     co_await Unleased(plugin, ResolveCharacteristicAsync(
@@ -250,7 +258,7 @@ fire_and_forget UniversalBlePlugin::WriteDescriptorValueAsync(
     const auto gatt_descriptor = FirstDescriptorOrThrow(found, descriptor);
     if (!co_await Unleased(plugin, AwaitIssueTurnAsync(turn.Pending())))
       throw IssueTurnTimeout();
-    ThrowIfLinkDropped(*connection, live.link);
+    ThrowIfLinkGone(*connection, live.link);
     auto request = gatt_descriptor.WriteValueWithResultAsync(from_bytevc(value));
     turn.Issued();
     const auto write = co_await Unleased(plugin, std::move(request));
@@ -261,7 +269,7 @@ fire_and_forget UniversalBlePlugin::WriteDescriptorValueAsync(
   } catch (const PluginGone &) {
   } catch (...) {
     safe_reply("WriteDescriptorValue", result,
-               GattFailure(connection, "descriptor write"));
+               GattFailure(connection, link, "descriptor write"));
   }
 }
 
@@ -410,6 +418,9 @@ fire_and_forget UniversalBlePlugin::RefreshSubscriptionsAsync(
 // from before the change fails: AccessDenied, or ERROR_FILE_NOT_FOUND or
 // RO_E_CLOSED once its handles are gone. Discovery then starts over from the
 // service query, a bounded number of times, before the error fails it.
+//
+// A discovery belongs to the link it was called on: once that link is gone,
+// it neither runs again nor replies with that link's services.
 fire_and_forget UniversalBlePlugin::DiscoverServicesAsync(
     std::string device_id, bool with_descriptors,
     std::function<void(ErrorOr<flutter::EncodableList> reply)> result) {
@@ -418,17 +429,19 @@ fire_and_forget UniversalBlePlugin::DiscoverServicesAsync(
   if (!plugin.Acquire())
     co_return;
   std::shared_ptr<Connection> connection;
+  uint64_t link = 0;
   try {
-    co_await Unleased(plugin, winrt::resume_background());
     const auto connected = RequireConnected(device_id);
     connection = connected.connection;
+    link = connected.link;
+    co_await Unleased(plugin, winrt::resume_background());
     for (int pass = 0;; ++pass) {
+      ThrowIfLinkGone(*connection, connected.link);
       const auto discovery = std::make_shared<ServiceDiscovery>();
       co_await Unleased(plugin, DiscoverServicesOnceAsync(
                                     connected.device, with_descriptors,
                                     discovery));
-      if (connection->closed.load())
-        throw ConnectionClosed{};
+      ThrowIfLinkGone(*connection, connected.link);
       if (!discovery->error.has_value()) {
         safe_reply("DiscoverServices", result, std::move(discovery->services));
         co_return;
@@ -445,7 +458,7 @@ fire_and_forget UniversalBlePlugin::DiscoverServicesAsync(
   } catch (const PluginGone &) {
   } catch (...) {
     safe_reply("DiscoverServices", result,
-               GattFailure(connection, "discovery"));
+               GattFailure(connection, link, "discovery"));
   }
 }
 
@@ -546,6 +559,7 @@ fire_and_forget UniversalBlePlugin::SetNotifiableAsync(
   const auto target = device_id + " " + service + " " + characteristic;
   const CharacteristicKey key{service, characteristic};
   std::shared_ptr<Connection> connection;
+  uint64_t link = 0;
   GattCharacteristic gatt_characteristic{nullptr};
   std::optional<event_token> provisional_token;
   uint64_t operation = 0;
@@ -579,7 +593,8 @@ fire_and_forget UniversalBlePlugin::SetNotifiableAsync(
         " input=" + std::to_string(static_cast<int>(ble_input_property)));
     const auto live = RequireLive(device_id);
     connection = live.connection;
-    turn = TakeIssueTurn(connection);
+    link = live.link;
+    turn = TakeIssueTurn(live);
     // Read before the characteristic is: a service change after this point
     // may have made the object stale, and is caught once the write is done.
     uint64_t services_changes = 0;
@@ -631,7 +646,7 @@ fire_and_forget UniversalBlePlugin::SetNotifiableAsync(
         throw ConnectionClosed{};
       // Under the lock, so the claim cannot land in the subscriptions of the
       // next link: a drop swaps them out under it.
-      ThrowIfLinkDropped(*connection, live.link);
+      ThrowIfLinkGone(*connection, live.link);
       auto &subscription = connection->objects.subscriptions[key];
       if (subscription.operation != 0) {
         throw create_flutter_error(
@@ -702,7 +717,7 @@ fire_and_forget UniversalBlePlugin::SetNotifiableAsync(
     operation = 0;
     roll_back();
   } catch (...) {
-    auto error = GattFailure(connection, "subscription");
+    auto error = GattFailure(connection, link, "subscription");
     UniversalBleLogger::LogError("SET_NOTIFY failed: " + error.message() +
                                  " <- " + target);
     roll_back();
