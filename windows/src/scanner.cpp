@@ -576,8 +576,9 @@ void UniversalBlePlugin::BluetoothLeWatcherReceived(
     // QueryInterface leaves a null object instead of throwing, and calling the
     // property then faults on a null vtable. The access violation bypasses the
     // catch below and kills the process (#373). Query the interface explicitly
-    // and keep the state unknown (null) when the query fails: the answer is
-    // unavailable, so the caller is told nothing rather than "not connectable".
+    // and, when it is missing, fall back to the advertisement type, which
+    // answers only for legacy advertisements: anything else stays unknown
+    // (null), so the caller is told nothing rather than "not connectable".
     std::optional<bool> connectable;
     const auto connectable_args =
         args.try_as<IBluetoothLEAdvertisementReceivedEventArgs2>();
@@ -587,10 +588,28 @@ void UniversalBlePlugin::BluetoothLeWatcherReceived(
         is_scan_response = connectable_args.IsScanResponse();
         expects_scan_response = connectable_args.IsScannable();
       }
-    } else if (should_log_missing_connectable_interface()) {
-      UniversalBleLogger::LogWarning(
-          "IBluetoothLEAdvertisementReceivedEventArgs2 unavailable; reporting "
-          "connectability as unknown (#373)");
+    } else {
+      // Windows 10 before 2004 has no IsConnectable, but a legacy
+      // advertisement's type answers it: ADV_IND and ADV_DIRECT_IND accept
+      // connections, ADV_SCAN_IND and ADV_NONCONN_IND do not. A scan response
+      // stays unknown here and takes the device's advertisements' answer.
+      switch (type) {
+        case BluetoothLEAdvertisementType::ConnectableUndirected:
+        case BluetoothLEAdvertisementType::ConnectableDirected:
+          connectable = true;
+          break;
+        case BluetoothLEAdvertisementType::ScannableUndirected:
+        case BluetoothLEAdvertisementType::NonConnectableUndirected:
+          connectable = false;
+          break;
+        default:
+          break;
+      }
+      if (should_log_missing_connectable_interface()) {
+        UniversalBleLogger::LogWarning(
+            "IBluetoothLEAdvertisementReceivedEventArgs2 unavailable; reading "
+            "connectability from the advertisement type (#373)");
+      }
     }
     // Use advertisement history to preserve connectability on scan responses,
     // which can carry IsConnectable == false even for a connectable peer.

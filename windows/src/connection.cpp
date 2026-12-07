@@ -39,16 +39,19 @@ std::optional<FlutterError> UniversalBlePlugin::Connect(
   return std::nullopt;
 }
 
-// A connected record answers at once. A pending attempt with the same
-// auto-connect setting absorbs the request; a different setting replaces it,
-// so a timed-out auto-connect cannot impose its policy on a later plain
-// connect().
+// A connected record answers at once and takes the request's autoConnect
+// setting, unless Windows cannot maintain its session: then autoConnect is
+// not possible and the record is replaced by an attempt that reports why. A
+// pending attempt with the same setting absorbs the request; a different
+// setting replaces it, so a timed-out auto-connect cannot impose its policy on
+// a later plain connect().
 //
 // A connected record is confirmed before it is reported: right after the
 // peripheral drops the link, Windows can still report the old link as
 // connected for a moment (HIL FIT-CONN-009). `stale_connection` names a
 // record that failed that confirmation, which is replaced although it still
-// looks connected.
+// looks connected. ConnectionStatus is a local property read, so it is read
+// under the lock, as in ConfirmLinkAsync.
 void UniversalBlePlugin::StartConnect(
     const uint64_t bluetooth_address, const bool auto_connect,
     const std::shared_ptr<Connection> &stale_connection) {
@@ -76,7 +79,8 @@ void UniversalBlePlugin::StartConnect(
         } catch (...) {
           LogCurrentException("Connect: inspect existing connection");
         }
-        if (linked) {
+        if (linked && (!auto_connect || existing->maintained)) {
+          existing->auto_connect = auto_connect;
           ConfirmLinkAsync(existing, LinkCheck::kExistingLink);
           return;
         }
@@ -178,13 +182,16 @@ uint64_t UniversalBlePlugin::CurrentGenerationLocked(
 }
 
 ConnectionObjects UniversalBlePlugin::TakeLocked(
-    const std::shared_ptr<Connection> &connection,
+    std::shared_ptr<Connection> connection,
     AddressCleanupGate::Reservation &reservation) {
   if (!connection->closed.exchange(true)) {
     connections_.erase(connection->address);
   }
   reservation = std::move(connection->reservation);
-  return std::exchange(connection->objects, {});
+  auto objects = std::exchange(connection->objects, {});
+  // After `closed` is set, so no lookup can cache into it afterwards.
+  objects.characteristics = connection->characteristics.Clear();
+  return objects;
 }
 
 void UniversalBlePlugin::FailConnection(
@@ -238,6 +245,7 @@ fire_and_forget UniversalBlePlugin::ConnectAsync(
   // Objects not yet handed to the record, and the address while they exist.
   ConnectionObjects pending;
   AddressCleanupGate::Reservation ownership;
+  bool maintained = false;
   for (int attempt = 0;; ++attempt) {
     std::optional<ConnectFailure> failure;
     try {
@@ -287,13 +295,18 @@ fire_and_forget UniversalBlePlugin::ConnectAsync(
                       pending.device.BluetoothDeviceId()));
       if (connection->closed.load())
         throw ConnectionClosed{};
-      // The session keeps the link up while nothing else holds it: GATT
-      // objects are looked up per operation and released. For autoConnect
-      // it also has Windows re-establish a lost link.
-      if (pending.session.CanMaintainConnection()) {
+      // The session keeps the link up while nothing else holds it: no GATT
+      // object is held until a request or subscription needs one. For
+      // autoConnect it also has Windows re-establish a lost link.
+      maintained = pending.session.CanMaintainConnection();
+      if (maintained) {
         pending.session.MaintainConnection(true);
       } else if (connection->auto_connect) {
         throw ConnectFailure{"Windows cannot maintain this GATT session", true};
+      } else {
+        UniversalBleLogger::LogWarning(
+            "Windows cannot maintain this GATT session; the link may drop "
+            "while no request or subscription uses it");
       }
       pending.status_token = pending.device.ConnectionStatusChanged(
           Guarded([this, weak](const BluetoothLEDevice &sender,
@@ -304,9 +317,14 @@ fire_and_forget UniversalBlePlugin::ConnectAsync(
           Guarded([this, weak](const BluetoothLEDevice &,
                                const IInspectable &) {
             if (const auto changed = weak.lock()) {
+              // Released here, on the thread pool, once the lock is let go.
+              CharacteristicMap forgotten;
               {
+                // Together, so that whoever read services_changes before
+                // this cannot find an object from before it in the cache.
                 std::lock_guard<std::mutex> lock(connections_mutex_);
                 ++changed->services_changes;
+                forgotten = changed->characteristics.Clear();
               }
               RefreshSubscriptionsAsync(weak);
             }
@@ -350,6 +368,7 @@ fire_and_forget UniversalBlePlugin::ConnectAsync(
     if (!connection->closed.load()) {
       connection->objects = std::exchange(pending, {});
       connection->reservation = std::exchange(ownership, nullptr);
+      connection->maintained = maintained;
     }
   }
   if (pending.device) {
@@ -489,7 +508,8 @@ void UniversalBlePlugin::ConnectionStatusChanged(
     if (!connection)
       return;
     const auto status = sender.ConnectionStatus();
-    std::map<SubscriptionKey, Subscription> dropped;
+    std::map<CharacteristicKey, Subscription> dropped;
+    CharacteristicMap forgotten;
     ConnectionObjects closing;
     AddressCleanupGate::Reservation reservation;
     {
@@ -506,6 +526,8 @@ void UniversalBlePlugin::ConnectionStatusChanged(
       } else if (connection->auto_connect) {
         connection->connected = false;
         dropped.swap(connection->objects.subscriptions);
+        // Looked up again once the link is back.
+        forgotten = connection->characteristics.Clear();
         NotifyConnectionChanged(connection->address, false, std::nullopt,
                                 connection->generation);
       } else {
@@ -619,7 +641,27 @@ fire_and_forget UniversalBlePlugin::CloseConnectionAsync(
         });
       }
     }
+    // Close the services the connection used, as Microsoft's guidance for
+    // disconnecting asks. Closing one object closes its service for every
+    // reference to it, so a request still in flight cannot keep the service
+    // open, and deny the next connection's lookups, after this close is done.
+    std::vector<GattDeviceService> services;
+    const auto add_service = [&](const GattCharacteristic &characteristic) {
+      if (characteristic) {
+        Attempt("CloseConnection get GATT service",
+                [&] { services.push_back(characteristic.Service()); });
+      }
+    };
+    for (const auto &[key, subscription] : objects.subscriptions) {
+      add_service(subscription.characteristic);
+    }
+    for (const auto &[key, characteristic] : objects.characteristics) {
+      add_service(characteristic);
+    }
     RemoveValueChangedHandlers(objects.subscriptions);
+    for (auto &service : services) {
+      Attempt("CloseConnection close GATT service", [&] { service.Close(); });
+    }
     if (objects.session) {
       Attempt("CloseConnection close GATT session", [&] {
         objects.session.MaintainConnection(false);
@@ -642,7 +684,7 @@ fire_and_forget UniversalBlePlugin::CloseConnectionAsync(
 }
 
 void UniversalBlePlugin::RemoveValueChangedHandlers(
-    std::map<SubscriptionKey, Subscription> &subscriptions) {
+    std::map<CharacteristicKey, Subscription> &subscriptions) {
   for (auto &[key, subscription] : subscriptions) {
     if (subscription.token.has_value()) {
       Attempt("Remove ValueChanged handler", [&] {

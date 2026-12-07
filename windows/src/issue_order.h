@@ -13,11 +13,12 @@ namespace universal_ble {
 
 // Keeps the GATT requests to one device in the order the app made them.
 //
-// Requests arrive on the platform thread in call order, but each looks its
-// characteristic up on the thread pool first, and those lookups can finish
-// in any order. A Turn is taken on the platform thread; the request then
-// waits until every request before it has been issued, or has failed, before
-// issuing its own. Lookups still overlap; only the WinRT requests are ordered.
+// Requests arrive on the platform thread in call order. One whose
+// characteristic is cached, with nothing before it still waiting, is issued
+// there and then. Any other continues on the thread pool, where requests can
+// finish their waits in any order. A Turn is taken on the platform thread;
+// the request then waits until every request before it has been issued, or
+// has failed, before issuing its own.
 //
 // Thread-safe. Turns are used from any thread and may outlive the order.
 class IssueOrder {
@@ -103,15 +104,20 @@ public:
     std::shared_ptr<const Event> turn_;
   };
 
+  // A turn that is due at once gets no event: requests usually find the
+  // device idle, and this keeps them free of a kernel object each.
   Turn Take() {
-    auto turn = std::make_shared<Event>();
     std::lock_guard<std::mutex> lock(state_->mutex);
-    const auto ticket = state_->next++;
+    const auto ticket = state_->next;
     if (ticket == state_->released) {
-      turn->Set();
-    } else {
-      state_->waiting.emplace(ticket, turn);
+      ++state_->next;
+      return Turn(state_, ticket, nullptr);
     }
+    // Allocated before the ticket is taken: a ticket taken without a Turn
+    // would hold up every request after it.
+    auto turn = std::make_shared<Event>();
+    state_->waiting.emplace(ticket, turn);
+    ++state_->next;
     return Turn(state_, ticket, std::move(turn));
   }
 

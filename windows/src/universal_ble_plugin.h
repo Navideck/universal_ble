@@ -52,9 +52,7 @@ struct KnownDevice {
   std::string name;
 };
 
-// A notification or indication subscription. Only subscribed characteristics
-// are kept: every other GATT operation looks its characteristic up when it
-// runs.
+// A notification or indication subscription.
 struct Subscription {
   GattCharacteristic characteristic{nullptr};
   // The ValueChanged handler, once installed.
@@ -64,7 +62,8 @@ struct Subscription {
 };
 
 // Service and characteristic UUID, as the caller passed them.
-using SubscriptionKey = std::pair<std::string, std::string>;
+using CharacteristicKey = std::pair<std::string, std::string>;
+using CharacteristicMap = std::map<CharacteristicKey, GattCharacteristic>;
 
 // The WinRT objects of one connection, closed together off the UI thread.
 struct ConnectionObjects {
@@ -72,7 +71,50 @@ struct ConnectionObjects {
   GattSession session{nullptr};
   std::optional<event_token> status_token;
   std::optional<event_token> services_token;
-  std::map<SubscriptionKey, Subscription> subscriptions;
+  std::map<CharacteristicKey, Subscription> subscriptions;
+  // Their services are closed with the rest (CloseConnectionAsync).
+  CharacteristicMap characteristics;
+};
+
+// The characteristics looked up for one connection's requests, so a request
+// for a characteristic used before goes out without a lookup. Cleared when
+// Windows reports a service change, the link drops or the connection closes,
+// since an object from before may no longer be valid.
+//
+// It has its own lock, rather than the plugin's, so that a lookup can fill it
+// without holding the plugin lease.
+class CharacteristicCache {
+public:
+  GattCharacteristic Find(const CharacteristicKey &key) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    const auto it = map_.find(key);
+    return it == map_.end() ? nullptr : it->second;
+  }
+  // Names the cache's current contents; Insert compares it.
+  uint64_t Generation() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return generation_;
+  }
+  // Keeps `characteristic` unless the cache was cleared since `generation`.
+  // The first object kept for a key wins.
+  void Insert(uint64_t generation, const CharacteristicKey &key,
+              const GattCharacteristic &characteristic) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (generation == generation_)
+      map_.try_emplace(key, characteristic);
+  }
+  // Empties the cache and hands back its objects for the caller to release
+  // off the UI thread.
+  CharacteristicMap Clear() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    ++generation_;
+    return std::exchange(map_, {});
+  }
+
+private:
+  std::mutex mutex_;
+  uint64_t generation_ = 0;
+  CharacteristicMap map_;
 };
 
 // One connect() for an address, from the attempt until it is closed. The
@@ -83,7 +125,11 @@ struct Connection {
 
   const uint64_t address;
   const uint64_t generation;
-  const bool auto_connect;
+  // Written only while the record is connected, by a connect() asking for
+  // the other setting. Readable without the lock.
+  std::atomic<bool> auto_connect;
+  // Windows maintains the session, so it can re-establish a lost link.
+  bool maintained = false;
   // Reported connected. False while the attempt runs, and while the link of
   // an autoConnect connection is down and Windows re-establishes it
   // (GattSession.MaintainConnection).
@@ -98,6 +144,8 @@ struct Connection {
   uint64_t next_operation = 0;
   // Reads, writes, descriptor accesses and CCCD writes go out in call order.
   IssueOrder issue_order;
+  // Not guarded by connections_mutex_; see CharacteristicCache.
+  CharacteristicCache characteristics;
   // Counts GattServicesChanged events, so a CCCD write that overlapped one
   // refreshes subscriptions once it is done.
   uint64_t services_changes = 0;
@@ -264,8 +312,9 @@ private:
   // Requires connections_mutex_. 0 when the address has no record.
   uint64_t CurrentGenerationLocked(uint64_t bluetooth_address) const;
   // Requires connections_mutex_. Removes the record and hands back what has
-  // to be closed.
-  ConnectionObjects TakeLocked(const std::shared_ptr<Connection> &connection,
+  // to be closed. Takes its own reference: the caller's may be the one in
+  // connections_ that this erases.
+  ConnectionObjects TakeLocked(std::shared_ptr<Connection> connection,
                                AddressCleanupGate::Reservation &reservation);
   // Removes `connection`, if it is still current, closes it and reports the
   // failure.
@@ -286,7 +335,7 @@ private:
       ConnectionObjects objects, AsyncOperationTracker::Lease cleanup_lease,
       AddressCleanupGate::Reservation reservation);
   static void RemoveValueChangedHandlers(
-      std::map<SubscriptionKey, Subscription> &subscriptions);
+      std::map<CharacteristicKey, Subscription> &subscriptions);
   void ResetState();
   // The connected record for `device_id`. Throws kDeviceNotFound when there
   // is none, and kDeviceDisconnected while the record is not connected: an

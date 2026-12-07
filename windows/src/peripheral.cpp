@@ -47,15 +47,14 @@ fire_and_forget UniversalBlePlugin::LoadPeripheralSupportAsync() {
   if (!plugin.Acquire())
     co_return;
   try {
-    plugin.Release();
-    const auto adapter = co_await BluetoothAdapter::GetDefaultAsync();
-    if (!plugin.Acquire())
-      co_return;
+    const auto adapter =
+        co_await Unleased(plugin, BluetoothAdapter::GetDefaultAsync());
     if (adapter) {
       peripheral_role_supported_ = adapter.IsPeripheralRoleSupported();
     }
   } catch (...) {
-    // The state stays unknown and is treated as supported.
+    // The state stays unknown and is treated as supported. PluginGone ends
+    // up here too, and touches nothing.
   }
 }
 
@@ -476,8 +475,8 @@ void UniversalBlePlugin::LogPeripheralNotificationResult(
 }
 
 // The plugin lease is released across each WinRT creation call. If it cannot
-// be retaken the plugin is gone, and the half-built provider is dropped
-// without touching plugin state.
+// be retaken the plugin is gone (PluginGone), and the half-built provider is
+// dropped without touching plugin state.
 fire_and_forget UniversalBlePlugin::PeripheralAddServiceAsync(
     PeripheralService service) {
   ScopedLease plugin(callback_operations_);
@@ -486,11 +485,8 @@ fire_and_forget UniversalBlePlugin::PeripheralAddServiceAsync(
   const auto service_uuid = service.uuid();
   std::optional<std::string> error;
   try {
-    plugin.Release();
-    const auto provider_result =
-        co_await GattServiceProvider::CreateAsync(uuid_to_guid(service_uuid));
-    if (!plugin.Acquire())
-      co_return;
+    const auto provider_result = co_await Unleased(
+        plugin, GattServiceProvider::CreateAsync(uuid_to_guid(service_uuid)));
     if (provider_result.Error() != BluetoothError::Success) {
       throw std::runtime_error(
           "Failed to create service provider, errorCode: " +
@@ -516,12 +512,9 @@ fire_and_forget UniversalBlePlugin::PeripheralAddServiceAsync(
         parameters.StaticValue(from_bytevc(*characteristic.value()));
       }
 
-      plugin.Release();
-      const auto characteristic_result =
-          co_await provider->obj.Service().CreateCharacteristicAsync(
-              uuid_to_guid(characteristic.uuid()), parameters);
-      if (!plugin.Acquire())
-        co_return;
+      const auto characteristic_result = co_await Unleased(
+          plugin, provider->obj.Service().CreateCharacteristicAsync(
+                      uuid_to_guid(characteristic.uuid()), parameters));
       if (characteristic_result.Error() != BluetoothError::Success) {
         throw std::runtime_error(
             "Failed to create characteristic " + characteristic.uuid() +
@@ -543,12 +536,10 @@ fire_and_forget UniversalBlePlugin::PeripheralAddServiceAsync(
             descriptor_parameters.StaticValue(
                 from_bytevc(*descriptor.value()));
           }
-          plugin.Release();
-          const auto descriptor_result =
-              co_await local_characteristic.CreateDescriptorAsync(
-                  uuid_to_guid(descriptor.uuid()), descriptor_parameters);
-          if (!plugin.Acquire())
-            co_return;
+          const auto descriptor_result = co_await Unleased(
+              plugin, local_characteristic.CreateDescriptorAsync(
+                          uuid_to_guid(descriptor.uuid()),
+                          descriptor_parameters));
           if (descriptor_result.Error() != BluetoothError::Success) {
             throw std::runtime_error(
                 "Failed to create descriptor " + descriptor.uuid() +
@@ -603,6 +594,8 @@ fire_and_forget UniversalBlePlugin::PeripheralAddServiceAsync(
       peripheral_service_provider_map_.insert_or_assign(key,
                                                         std::move(provider));
     }
+  } catch (const PluginGone &) {
+    co_return;
   } catch (const hresult_error &err) {
     error = to_string(err.message());
   } catch (const std::exception &ex) {
@@ -610,9 +603,6 @@ fire_and_forget UniversalBlePlugin::PeripheralAddServiceAsync(
   } catch (...) {
     error = "Unknown error";
   }
-  // An await can throw while the lease is released.
-  if (!plugin.Held() && !plugin.Acquire())
-    co_return;
   if (error.has_value()) {
     UniversalBleLogger::LogError("PeripheralAddService " + service_uuid +
                                  ": " + error.value());
@@ -658,16 +648,16 @@ fire_and_forget UniversalBlePlugin::PeripheralSubscribedClientsChanged(
       const auto device_id =
           ParsePeripheralBluetoothClientId(client.Session().DeviceId().Id());
       std::string device_name;
-      plugin.Release();
       try {
-        auto device_info = co_await DeviceInformation::CreateFromIdAsync(
-            client.Session().DeviceId().Id());
+        const auto device_info = co_await Unleased(
+            plugin, DeviceInformation::CreateFromIdAsync(
+                        client.Session().DeviceId().Id()));
         device_name = winrt::to_string(device_info.Name());
+      } catch (const PluginGone &) {
+        co_return;
       } catch (...) {
         // The name is optional.
       }
-      if (!plugin.Acquire())
-        co_return;
       PostPeripheralReport(
           [device_id, characteristic_id,
            device_name](UniversalBlePeripheralCallback *peripheral_channel) {
@@ -725,12 +715,8 @@ fire_and_forget UniversalBlePlugin::PeripheralReadRequestedAsync(
       *value_holder = to_bytevc(charValue);
       value_arg = value_holder.get();
     }
-    plugin.Release();
-    auto request = co_await args.GetRequestAsync();
-    if (!plugin.Acquire()) {
-      deferral.Complete();
-      co_return;
-    }
+    // PluginGone completes the deferral below.
+    auto request = co_await Unleased(plugin, args.GetRequestAsync());
     if (request == nullptr) {
       UniversalBleLogger::LogError(
           "PERIPHERAL_READ_REQ: no access to the requesting device");
@@ -783,12 +769,8 @@ fire_and_forget UniversalBlePlugin::PeripheralWriteRequestedAsync(
   try {
     std::string characteristicId = guid_to_uuid(localChar.Uuid());
 
-    plugin.Release();
-    GattWriteRequest request = co_await args.GetRequestAsync();
-    if (!plugin.Acquire()) {
-      deferral.Complete();
-      co_return;
-    }
+    // PluginGone completes the deferral below.
+    GattWriteRequest request = co_await Unleased(plugin, args.GetRequestAsync());
     if (request == nullptr) {
       deferral.Complete();
       co_return;
@@ -843,6 +825,8 @@ fire_and_forget UniversalBlePlugin::PeripheralWriteRequestedAsync(
                 deferral.Complete();
               });
         });
+  } catch (const PluginGone &) {
+    deferral.Complete();
   } catch (...) {
     LogCurrentException("PERIPHERAL_WRITE_REQ");
     deferral.Complete();

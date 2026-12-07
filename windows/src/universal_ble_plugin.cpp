@@ -218,6 +218,9 @@ void UniversalBlePlugin::UnPair(
 
 // Awaited rather than waited on: a blocking wait here would freeze Flutter's
 // platform thread for as long as Windows takes to unpair.
+//
+// Like every call that creates a BluetoothLEDevice, it runs on the thread
+// pool: the object must not belong to the platform thread (see ConnectAsync).
 fire_and_forget UniversalBlePlugin::UnPairAsync(
     std::string device_id,
     std::function<void(std::optional<FlutterError> reply)> result) {
@@ -229,6 +232,7 @@ fire_and_forget UniversalBlePlugin::UnPairAsync(
       safe_reply("UnPair", result, std::move(value));
   };
   try {
+    co_await winrt::resume_background();
     const auto device = co_await BluetoothLEDevice::FromBluetoothAddressAsync(
         str_to_mac_address(device_id));
     if (device == nullptr) {
@@ -342,6 +346,11 @@ void UniversalBlePlugin::InitializeAsync() {
 
 // The plugin lease is released while Windows pairs: that can wait on the user
 // for as long as the dialog is open and must not hold up shutdown.
+//
+// The device is created and released on the thread pool, like every
+// BluetoothLEDevice (see ConnectAsync). Only the pairing request is made on
+// the platform thread: Windows shows its "Pair device?" prompt only to a
+// request from a UI thread, and fails one from the thread pool.
 fire_and_forget UniversalBlePlugin::PairAsync(
     std::string device_id, bool custom_ceremony,
     std::function<void(ErrorOr<bool> reply)> result) {
@@ -357,11 +366,10 @@ fire_and_forget UniversalBlePlugin::PairAsync(
   };
   try {
     const auto bluetooth_address = str_to_mac_address(device_id);
-    plugin.Release();
-    const auto device =
-        co_await BluetoothLEDevice::FromBluetoothAddressAsync(bluetooth_address);
-    if (!plugin.Acquire())
-      co_return;
+    const winrt::apartment_context platform_thread;
+    co_await Unleased(plugin, winrt::resume_background());
+    const auto device = co_await Unleased(
+        plugin, BluetoothLEDevice::FromBluetoothAddressAsync(bluetooth_address));
     if (device == nullptr) {
       reply(create_flutter_error(UniversalBleErrorCode::kDeviceNotFound,
                                   "Unknown deviceId: " + device_id));
@@ -380,7 +388,7 @@ fire_and_forget UniversalBlePlugin::PairAsync(
 
     UniversalBleLogger::LogInfo("PairLog: Trying to pair");
     DevicePairingResult pair_result{nullptr};
-    plugin.Release();
+    co_await Unleased(plugin, platform_thread);
     if (custom_ceremony) {
       const auto custom_pairing = pairing.Custom();
       const auto pairing_requested_revoker = custom_pairing.PairingRequested(
@@ -390,14 +398,14 @@ fire_and_forget UniversalBlePlugin::PairAsync(
           });
       // DevicePairingKinds => None, ConfirmOnly, DisplayPin, ProvidePin,
       // ConfirmPinMatch, ProvidePasswordCredential
-      pair_result = co_await custom_pairing.PairAsync(
-          DevicePairingKinds::ConfirmOnly | DevicePairingKinds::ProvidePin,
-          pairing.ProtectionLevel());
+      pair_result = co_await Unleased(
+          plugin, custom_pairing.PairAsync(DevicePairingKinds::ConfirmOnly |
+                                               DevicePairingKinds::ProvidePin,
+                                           pairing.ProtectionLevel()));
     } else {
-      pair_result = co_await pairing.PairAsync();
+      pair_result = co_await Unleased(plugin, pairing.PairAsync());
     }
-    if (!plugin.Acquire())
-      co_return;
+    co_await Unleased(plugin, winrt::resume_background());
 
     const auto status = pair_result.Status();
     const bool is_paired = status == DevicePairingResultStatus::Paired;
@@ -410,9 +418,8 @@ fire_and_forget UniversalBlePlugin::PairAsync(
                                                        : nullptr,
                                      SuccessCallback, ErrorCallback);
         });
+  } catch (const PluginGone &) {
   } catch (...) {
-    if (!plugin.Held() && !plugin.Acquire())
-      co_return;
     UniversalBleLogger::LogError("PairLog: pairing failed");
     if (!replied)
       reply(false);
@@ -467,6 +474,7 @@ fire_and_forget UniversalBlePlugin::GetSystemDevicesAsync(
       safe_reply("GetSystemDevices", result, std::move(value));
   };
   try {
+    co_await winrt::resume_background();
     auto selector = BluetoothLEDevice::GetDeviceSelectorFromConnectionStatus(
         BluetoothConnectionStatus::Connected);
     DeviceInformationCollection devices =
@@ -525,6 +533,7 @@ fire_and_forget UniversalBlePlugin::IsPairedAsync(
       safe_reply("IsPaired", result, std::move(value));
   };
   try {
+    co_await winrt::resume_background();
     const auto device = co_await BluetoothLEDevice::FromBluetoothAddressAsync(
         str_to_mac_address(device_id));
     if (device == nullptr) {

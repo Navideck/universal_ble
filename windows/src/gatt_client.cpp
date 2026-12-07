@@ -1,5 +1,5 @@
-// GATT client: operations that look their characteristic up when they
-// run, service discovery, and subscriptions.
+// GATT client: reads, writes, descriptor accesses, service discovery and
+// subscriptions.
 #include "universal_ble_plugin.h"
 
 #include "plugin_helpers.h"
@@ -58,12 +58,16 @@ void UniversalBlePlugin::WriteDescriptorValue(
 }
 
 // GATT operations take their connection and their turn in the device's
-// IssueOrder on the platform thread, where they arrive in call order. The
-// rest runs on the thread pool, like the rest of the connection's WinRT work
-// (see ConnectAsync), holding the plugin lease only while running. A
-// characteristic is looked up for each operation; the lookups overlap, but
-// each request waits for its turn before it is issued, so requests the app
-// does not await still reach the device in the order it made them.
+// IssueOrder on the platform thread, where they arrive in call order.
+//
+// The hot path: when the turn is due and the characteristic is cached, the
+// request is issued right there, as it arrives. Otherwise it moves to the
+// thread pool, waits for its turn and resolves its characteristic, from the
+// cache or by a lookup that fills it. Either way requests reach the device
+// in the order the app made them, also when it does not await them.
+//
+// Every request is awaited on the thread pool, holding the plugin lease only
+// while running, so completions do not queue up on the platform thread.
 fire_and_forget UniversalBlePlugin::ReadValueAsync(
     std::string device_id, std::string service, std::string characteristic,
     std::function<void(ErrorOr<std::vector<uint8_t>> reply)> result) {
@@ -78,12 +82,15 @@ fire_and_forget UniversalBlePlugin::ReadValueAsync(
     const auto live = RequireLive(device_id);
     connection = live.connection;
     turn = TakeIssueTurn(connection);
-    co_await Unleased(plugin, winrt::resume_background());
-    const auto lookup = std::make_shared<CharacteristicLookup>();
-    co_await Unleased(plugin,
-                      LookupCharacteristicAsync(live.device, service,
-                                                characteristic, lookup));
-    const auto gatt_characteristic = lookup->Take();
+    const CharacteristicKey key{service, characteristic};
+    auto gatt_characteristic = CachedForTurn(turn, *connection, key);
+    if (!gatt_characteristic) {
+      co_await Unleased(plugin, winrt::resume_background());
+      const auto lookup = std::make_shared<CharacteristicLookup>();
+      co_await Unleased(plugin, ResolveInTurnAsync(turn.Pending(), connection,
+                                                   live.device, key, lookup));
+      gatt_characteristic = lookup->Take();
+    }
     if ((gatt_characteristic.CharacteristicProperties() &
          GattCharacteristicProperties::Read) ==
         GattCharacteristicProperties::None) {
@@ -91,11 +98,10 @@ fire_and_forget UniversalBlePlugin::ReadValueAsync(
           UniversalBleErrorCode::kCharacteristicDoesNotSupportRead,
           "Characteristic does not support read");
     }
-    if (!co_await Unleased(plugin, AwaitIssueTurnAsync(turn.Pending())))
-      throw IssueTurnTimeout();
     auto request =
         gatt_characteristic.ReadValueAsync(BluetoothCacheMode::Uncached);
     turn.Issued();
+    co_await Unleased(plugin, winrt::resume_background());
     const auto read = co_await Unleased(plugin, std::move(request));
     if (connection->closed.load())
       throw ConnectionClosed{};
@@ -124,12 +130,15 @@ fire_and_forget UniversalBlePlugin::WriteValueAsync(
     const auto live = RequireLive(device_id);
     connection = live.connection;
     turn = TakeIssueTurn(connection);
-    co_await Unleased(plugin, winrt::resume_background());
-    const auto lookup = std::make_shared<CharacteristicLookup>();
-    co_await Unleased(plugin,
-                      LookupCharacteristicAsync(live.device, service,
-                                                characteristic, lookup));
-    const auto gatt_characteristic = lookup->Take();
+    const CharacteristicKey key{service, characteristic};
+    auto gatt_characteristic = CachedForTurn(turn, *connection, key);
+    if (!gatt_characteristic) {
+      co_await Unleased(plugin, winrt::resume_background());
+      const auto lookup = std::make_shared<CharacteristicLookup>();
+      co_await Unleased(plugin, ResolveInTurnAsync(turn.Pending(), connection,
+                                                   live.device, key, lookup));
+      gatt_characteristic = lookup->Take();
+    }
     const auto properties = gatt_characteristic.CharacteristicProperties();
     const bool without_response =
         ble_output_property == BleOutputProperty::kWithoutResponse;
@@ -147,13 +156,12 @@ fire_and_forget UniversalBlePlugin::WriteValueAsync(
           UniversalBleErrorCode::kCharacteristicDoesNotSupportWrite,
           "Characteristic does not support Write");
     }
-    if (!co_await Unleased(plugin, AwaitIssueTurnAsync(turn.Pending())))
-      throw IssueTurnTimeout();
     auto request = gatt_characteristic.WriteValueWithResultAsync(
         from_bytevc(value), without_response
                                 ? GattWriteOption::WriteWithoutResponse
                                 : GattWriteOption::WriteWithResponse);
     turn.Issued();
+    co_await Unleased(plugin, winrt::resume_background());
     const auto write = co_await Unleased(plugin, std::move(request));
     if (connection->closed.load())
       throw ConnectionClosed{};
@@ -165,6 +173,9 @@ fire_and_forget UniversalBlePlugin::WriteValueAsync(
   }
 }
 
+// Descriptor requests always take the thread pool: their descriptor is
+// queried from the device before the turn is awaited, so that query does not
+// hold up the requests after it.
 fire_and_forget UniversalBlePlugin::ReadDescriptorValueAsync(
     std::string device_id, std::string service, std::string characteristic,
     std::string descriptor,
@@ -183,9 +194,9 @@ fire_and_forget UniversalBlePlugin::ReadDescriptorValueAsync(
     turn = TakeIssueTurn(connection);
     co_await Unleased(plugin, winrt::resume_background());
     const auto lookup = std::make_shared<CharacteristicLookup>();
-    co_await Unleased(plugin,
-                      LookupCharacteristicAsync(live.device, service,
-                                                characteristic, lookup));
+    co_await Unleased(plugin, ResolveCharacteristicAsync(
+                                  connection, live.device,
+                                  {service, characteristic}, lookup));
     const auto found = co_await Unleased(
         plugin, lookup->Take().GetDescriptorsForUuidAsync(
                     uuid_to_guid(descriptor), BluetoothCacheMode::Uncached));
@@ -226,9 +237,9 @@ fire_and_forget UniversalBlePlugin::WriteDescriptorValueAsync(
     turn = TakeIssueTurn(connection);
     co_await Unleased(plugin, winrt::resume_background());
     const auto lookup = std::make_shared<CharacteristicLookup>();
-    co_await Unleased(plugin,
-                      LookupCharacteristicAsync(live.device, service,
-                                                characteristic, lookup));
+    co_await Unleased(plugin, ResolveCharacteristicAsync(
+                                  connection, live.device,
+                                  {service, characteristic}, lookup));
     const auto found = co_await Unleased(
         plugin, lookup->Take().GetDescriptorsForUuidAsync(
                     uuid_to_guid(descriptor), BluetoothCacheMode::Uncached));
@@ -268,13 +279,17 @@ void UniversalBlePlugin::RequestMtu(
 // After a service change, each subscription's characteristic is looked up
 // again and its handler moved to the new object; Microsoft specifies Cached
 // here, as Windows refreshes its cache while processing the change. A
-// subscription whose characteristic is gone is dropped; one whose lookup
-// fails otherwise keeps its handler. A subscription with a CCCD write in
-// flight is skipped; the write refreshes again when it is done (see
-// SetNotifiableAsync). A refresh overtaken by a later service change leaves
-// the subscriptions to the refresh that change started.
+// subscription whose characteristic is gone is dropped. One whose lookup
+// fails otherwise, as it can while Windows is still processing the change,
+// keeps its handler and is tried again, a bounded number of times. A refresh
+// overtaken by a later service change leaves the subscriptions to the
+// refresh that change started.
+//
+// A subscription with a CCCD write in flight is refreshed too: the write
+// reads the subscription's object and handler only once it is done.
 fire_and_forget UniversalBlePlugin::RefreshSubscriptionsAsync(
     std::weak_ptr<Connection> weak_connection) {
+  constexpr int kRetries = 2;
   ScopedLease plugin(callback_operations_);
   if (!plugin.Acquire())
     co_return;
@@ -283,7 +298,7 @@ fire_and_forget UniversalBlePlugin::RefreshSubscriptionsAsync(
     const auto connection = weak_connection.lock();
     if (!connection)
       co_return;
-    std::vector<SubscriptionKey> keys;
+    std::vector<CharacteristicKey> keys;
     BluetoothLEDevice device{nullptr};
     uint64_t services_changes = 0;
     {
@@ -298,52 +313,78 @@ fire_and_forget UniversalBlePlugin::RefreshSubscriptionsAsync(
           keys.push_back(key);
       }
     }
-    for (const auto &key : keys) {
-      const auto lookup = std::make_shared<CharacteristicLookup>();
-      co_await Unleased(plugin, LookupCharacteristicAsync(device, key.first,
-                                                          key.second, lookup));
-      std::optional<event_token> added;
-      if (!lookup->error.has_value()) {
-        added = RegisterValueChangedHandler(connection, key.first, key.second,
-                                            lookup->characteristic);
+    for (int pass = 0; !keys.empty(); ++pass) {
+      if (pass > 0) {
+        co_await Unleased(plugin,
+                          winrt::resume_after(
+                              std::chrono::milliseconds(250 * pass)));
       }
-      // The handler and object that are no longer needed.
-      GattCharacteristic stale{nullptr};
-      std::optional<event_token> stale_token;
-      {
-        std::lock_guard<std::mutex> lock(connections_mutex_);
-        auto &subscriptions = connection->objects.subscriptions;
-        const auto it = subscriptions.find(key);
-        const bool live = !connection->closed.load() &&
-                          connection->services_changes == services_changes &&
-                          it != subscriptions.end() &&
-                          it->second.operation == 0 &&
-                          it->second.token.has_value();
-        if (!live) {
-          stale = lookup->characteristic;
-          stale_token = added;
-        } else if (!added.has_value() && !lookup->absent) {
+      std::vector<CharacteristicKey> failed;
+      for (const auto &key : keys) {
+        const auto lookup = std::make_shared<CharacteristicLookup>();
+        std::optional<event_token> added;
+        try {
+          co_await Unleased(plugin, ResolveCharacteristicAsync(
+                                        connection, device, key, lookup));
+          if (!lookup->error.has_value()) {
+            added = RegisterValueChangedHandler(connection, key.first,
+                                                key.second,
+                                                lookup->characteristic);
+          }
+        } catch (const PluginGone &) {
+          throw;
+        } catch (...) {
+          // WinRT throws, rather than reporting a status, for a service
+          // object the change has made invalid.
+          lookup->error = CurrentExceptionAsFlutterError();
+          lookup->absent = false;
+        }
+        // The handler and object that are no longer needed.
+        GattCharacteristic stale{nullptr};
+        std::optional<event_token> stale_token;
+        bool superseded = false;
+        {
+          std::lock_guard<std::mutex> lock(connections_mutex_);
+          auto &subscriptions = connection->objects.subscriptions;
+          const auto it = subscriptions.find(key);
+          superseded = connection->closed.load() ||
+                       connection->services_changes != services_changes;
+          if (superseded || it == subscriptions.end() ||
+              !it->second.token.has_value()) {
+            stale = lookup->characteristic;
+            stale_token = added;
+          } else if (!added.has_value() && !lookup->absent) {
+            failed.push_back(key);
+          } else if (!added.has_value()) {
+            UniversalBleLogger::LogWarning(
+                "Dropping the subscription to " + key.second +
+                " after a service change: " + lookup->error->message());
+            stale = it->second.characteristic;
+            stale_token = it->second.token;
+            subscriptions.erase(it);
+          } else {
+            stale = std::exchange(it->second.characteristic,
+                                  lookup->characteristic);
+            stale_token = std::exchange(it->second.token, added);
+          }
+        }
+        if (stale && stale_token.has_value()) {
+          Attempt("RefreshSubscriptions remove handler",
+                  [&] { stale.ValueChanged(stale_token.value()); });
+        }
+        if (superseded)
+          co_return;
+      }
+      if (!failed.empty() && pass >= kRetries) {
+        for (const auto &key : failed) {
           UniversalBleLogger::LogWarning(
               "Keeping the subscription to " + key.second +
-              " after a service change; lookup failed: " +
-              lookup->error->message());
-        } else if (!added.has_value()) {
-          UniversalBleLogger::LogWarning(
-              "Dropping the subscription to " + key.second +
-              " after a service change: " + lookup->error->message());
-          stale = it->second.characteristic;
-          stale_token = it->second.token;
-          subscriptions.erase(it);
-        } else {
-          stale = std::exchange(it->second.characteristic,
-                                lookup->characteristic);
-          stale_token = std::exchange(it->second.token, added);
+              " after a service change; its characteristic could not be "
+              "looked up again");
         }
+        co_return;
       }
-      if (stale && stale_token.has_value()) {
-        Attempt("RefreshSubscriptions remove handler",
-                [&] { stale.ValueChanged(stale_token.value()); });
-      }
+      keys = std::move(failed);
     }
   } catch (const PluginGone &) {
   } catch (...) {
@@ -351,9 +392,10 @@ fire_and_forget UniversalBlePlugin::RefreshSubscriptionsAsync(
   }
 }
 
-// Discovery is on demand: services and their characteristics are read from
-// the device, their descriptors, when asked, from Windows' cache, and all of
-// them are released once the reply is built.
+// Discovery is on demand: the services come from Windows' cache, which the
+// connection filled when it was confirmed, their characteristics are read
+// from the device, their descriptors, when asked, from Windows' cache, and all
+// of them are released once the reply is built.
 //
 // While Windows processes a Service Changed indication, a service object
 // from before the change fails: AccessDenied, or ERROR_FILE_NOT_FOUND or
@@ -406,10 +448,16 @@ IAsyncAction UniversalBlePlugin::DiscoverServicesOnceAsync(
     BluetoothLEDevice device, bool with_descriptors,
     std::shared_ptr<ServiceDiscovery> out) {
   try {
-    // Discovery reads the device, as discovering services means, so it
-    // also brings Windows' cache up to date for the lookups that follow.
-    const auto services =
-        co_await device.GetGattServicesAsync(BluetoothCacheMode::Uncached);
+    // ConfirmLinkAsync read the services from the device when the link came
+    // up, so they are not read again. The device is read only when Windows
+    // has not cached them.
+    auto services =
+        co_await device.GetGattServicesAsync(BluetoothCacheMode::Cached);
+    if (services.Status() != GattCommunicationStatus::Success ||
+        services.Services().Size() == 0) {
+      services =
+          co_await device.GetGattServicesAsync(BluetoothCacheMode::Uncached);
+    }
     ThrowIfFailed("DiscoverServices", "services", services);
     for (const auto &service : services.Services()) {
       const auto service_uuid = guid_to_uuid(service.Uuid());
@@ -489,7 +537,7 @@ fire_and_forget UniversalBlePlugin::SetNotifiableAsync(
   if (!plugin.Acquire())
     co_return;
   const auto target = device_id + " " + service + " " + characteristic;
-  const SubscriptionKey key{service, characteristic};
+  const CharacteristicKey key{service, characteristic};
   std::shared_ptr<Connection> connection;
   GattCharacteristic gatt_characteristic{nullptr};
   std::optional<event_token> provisional_token;
@@ -525,12 +573,21 @@ fire_and_forget UniversalBlePlugin::SetNotifiableAsync(
     const auto live = RequireLive(device_id);
     connection = live.connection;
     turn = TakeIssueTurn(connection);
-    co_await Unleased(plugin, winrt::resume_background());
-    const auto lookup = std::make_shared<CharacteristicLookup>();
-    co_await Unleased(plugin,
-                      LookupCharacteristicAsync(live.device, service,
-                                                characteristic, lookup));
-    gatt_characteristic = lookup->Take();
+    // Read before the characteristic is: a service change after this point
+    // may have made the object stale, and is caught once the write is done.
+    uint64_t services_changes = 0;
+    {
+      std::lock_guard<std::mutex> lock(connections_mutex_);
+      services_changes = connection->services_changes;
+    }
+    gatt_characteristic = CachedForTurn(turn, *connection, key);
+    if (!gatt_characteristic) {
+      co_await Unleased(plugin, winrt::resume_background());
+      const auto lookup = std::make_shared<CharacteristicLookup>();
+      co_await Unleased(plugin, ResolveInTurnAsync(turn.Pending(), connection,
+                                                   live.device, key, lookup));
+      gatt_characteristic = lookup->Take();
+    }
 
     const auto properties = gatt_characteristic.CharacteristicProperties();
     auto descriptor_value =
@@ -558,12 +615,9 @@ fire_and_forget UniversalBlePlugin::SetNotifiableAsync(
         descriptor_value !=
         GattClientCharacteristicConfigurationDescriptorValue::None;
 
-    // Waited for before the subscription is claimed, so the claim is not
-    // held while an earlier request is still looking its characteristic up.
-    if (!co_await Unleased(plugin, AwaitIssueTurnAsync(turn.Pending())))
-      throw IssueTurnTimeout();
+    // Claimed only once it is this request's turn, so the claim is not held
+    // while an earlier request is still looking its characteristic up.
     bool subscribed = false;
-    uint64_t services_changes = 0;
     {
       std::lock_guard<std::mutex> lock(connections_mutex_);
       if (connection->closed.load())
@@ -578,7 +632,6 @@ fire_and_forget UniversalBlePlugin::SetNotifiableAsync(
       operation = ++connection->next_operation;
       subscription.operation = operation;
       subscribed = subscription.token.has_value();
-      services_changes = connection->services_changes;
     }
     if (enabling && !subscribed) {
       provisional_token = RegisterValueChangedHandler(
@@ -590,6 +643,7 @@ fire_and_forget UniversalBlePlugin::SetNotifiableAsync(
             .WriteClientCharacteristicConfigurationDescriptorWithResultAsync(
                 descriptor_value);
     turn.Issued();
+    co_await Unleased(plugin, winrt::resume_background());
     const auto write = co_await Unleased(plugin, std::move(request));
     if (connection->closed.load())
       throw ConnectionClosed{};

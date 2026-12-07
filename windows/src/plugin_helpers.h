@@ -184,6 +184,23 @@ LookupCharacteristicAsync(BluetoothLEDevice device, std::string service_uuid,
   }
 }
 
+// The connection's cached characteristic for `key`, or one looked up and
+// then cached. Touches nothing of the plugin, so it needs no lease.
+inline IAsyncAction
+ResolveCharacteristicAsync(std::shared_ptr<Connection> connection,
+                           BluetoothLEDevice device, CharacteristicKey key,
+                           std::shared_ptr<CharacteristicLookup> out) {
+  out->characteristic = connection->characteristics.Find(key);
+  if (out->characteristic)
+    co_return;
+  const auto generation = connection->characteristics.Generation();
+  co_await LookupCharacteristicAsync(device, key.first, key.second, out);
+  // A closed connection is cleared after `closed` is set, so this cannot
+  // leave an object in the cache of a connection that is gone.
+  if (!out->error.has_value() && !connection->closed.load())
+    connection->characteristics.Insert(generation, key, out->characteristic);
+}
+
 // Waits until every earlier request in the device's order has been issued or
 // has failed. False when that does not happen in time: the request then fails
 // (IssueTurnTimeout) rather than going out of order, so a lookup that never
@@ -200,6 +217,31 @@ inline FlutterError IssueTurnTimeout() {
   return create_flutter_error(
       UniversalBleErrorCode::kOperationTimeout,
       "An earlier request to the device was not issued in time");
+}
+
+// A request's characteristic, when the request can go out at once, on the
+// thread it arrived on: its turn is due and the characteristic is cached.
+// Otherwise null, and the request takes ResolveInTurnAsync.
+inline GattCharacteristic CachedForTurn(const IssueOrder::Turn &turn,
+                                        Connection &connection,
+                                        const CharacteristicKey &key) {
+  return turn.Pending() ? nullptr : connection.characteristics.Find(key);
+}
+
+// Waits for the request's turn, then resolves its characteristic. The
+// lookup runs inside the turn, so a burst of requests for a characteristic
+// that is not cached yet looks it up once, and the rest find it cached.
+inline IAsyncAction
+ResolveInTurnAsync(std::shared_ptr<const IssueOrder::Event> turn,
+                   std::shared_ptr<Connection> connection,
+                   BluetoothLEDevice device, CharacteristicKey key,
+                   std::shared_ptr<CharacteristicLookup> out) {
+  if (!co_await AwaitIssueTurnAsync(std::move(turn))) {
+    out->error = IssueTurnTimeout();
+    co_return;
+  }
+  co_await ResolveCharacteristicAsync(std::move(connection), std::move(device),
+                                      std::move(key), out);
 }
 
 // Throws the error a GATT result's status maps to, unless it is Success.

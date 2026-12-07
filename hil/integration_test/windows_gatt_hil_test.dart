@@ -6,8 +6,9 @@ import 'package:integration_test/integration_test.dart';
 import 'package:universal_ble/universal_ble.dart';
 import 'package:universal_ble_hil/src/hil_peripheral.dart';
 
-/// Windows GATT client: every operation looks its characteristic up when it
-/// runs, and only subscriptions are kept between operations.
+/// Windows GATT client: an operation looks its characteristic up the first
+/// time it uses it and keeps it for the connection, until a service change or
+/// a link loss.
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
 
@@ -115,9 +116,9 @@ void main() {
     testWidgets(
       '[WIN-GATT-005] issues writes the app does not await in call order',
       (_) async {
-        // Each write looks its characteristic up before it is issued. The
-        // lookups may finish in any order; the writes must not, so the value
-        // written last is the one the peripheral keeps.
+        // Writes that find their characteristic cached go out as they are
+        // called, the others once the requests before them are out. Either
+        // way the value written last is the one the peripheral keeps.
         UniversalBle.queueType = QueueType.none;
         const count = 20;
         for (final withoutResponse in [false, true]) {
@@ -147,6 +148,29 @@ void main() {
             orderedEquals([0x60, count - 1]),
           );
         }
+      },
+    );
+
+    testWidgets(
+      '[WIN-GATT-006] issues a burst of unawaited writes to a characteristic '
+      'not looked up yet, in call order',
+      (_) async {
+        // The first write looks the characteristic up; the others wait for
+        // their turn and find it cached, so none times out behind the lookup.
+        UniversalBle.queueType = QueueType.none;
+        await _reconnectWithoutDiscovery(peripheral);
+        const count = 100;
+        final before = await peripheral.readState();
+        await Future.wait([
+          for (var i = 0; i < count; i++)
+            peripheral.write(HilUuid.write, [0x70, i]),
+        ]);
+        final after = await peripheral.readState();
+        expect(after.writesWithResponse - before.writesWithResponse, count);
+        expect(
+          await peripheral.read(HilUuid.writeMirror),
+          orderedEquals([0x70, count - 1]),
+        );
       },
     );
   });
