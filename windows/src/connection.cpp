@@ -138,8 +138,8 @@ UniversalBlePlugin::RequireConnected(const std::string &device_id) {
     throw create_flutter_error(UniversalBleErrorCode::kDeviceDisconnected,
                                "Device Disconnected");
   }
-  return {it->second, it->second->objects.device,
-          it->second->objects.session};
+  return {it->second, it->second->objects.device, it->second->objects.session,
+          it->second->link.load()};
 }
 
 LiveConnection UniversalBlePlugin::RequireLive(const std::string &device_id) {
@@ -442,9 +442,17 @@ fire_and_forget UniversalBlePlugin::ConfirmLinkAsync(
       failure = "The connection was closed";
     }
     for (int retry = 0; !failure.has_value(); ++retry) {
-      const auto services = co_await Unleased(
-          plugin, device.GetGattServicesAsync(BluetoothCacheMode::Uncached));
-      const auto error = gatt_communication_status_to_error(services.Status());
+      // A query that throws is retried like one that reports a failure.
+      std::optional<std::string> error;
+      try {
+        const auto services = co_await Unleased(
+            plugin, device.GetGattServicesAsync(BluetoothCacheMode::Uncached));
+        error = gatt_communication_status_to_error(services.Status());
+      } catch (const PluginGone &) {
+        throw;
+      } catch (...) {
+        error = CurrentExceptionAsFlutterError().message();
+      }
       if (!error.has_value())
         break;
       if (retry >= kGattReadinessRetries) {
@@ -535,6 +543,9 @@ void UniversalBlePlugin::ConnectionStatusChanged(
         return;
       } else if (connection->auto_connect) {
         connection->connected = false;
+        // Before the disconnect is posted, so no notification of the old
+        // link is delivered after it.
+        ++connection->link;
         dropped.swap(connection->objects.subscriptions);
         // Looked up again once the link is back.
         forgotten = connection->characteristics.Clear();

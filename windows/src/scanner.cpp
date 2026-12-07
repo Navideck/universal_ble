@@ -163,12 +163,10 @@ void UniversalBlePlugin::PushScanResultLocked(
     const std::optional<bool> is_connectable, const bool is_scan_response,
     const bool expects_scan_response) {
   const auto device_id = scan_result.device_id();
-  auto [it, inserted] =
-      scan_records_.try_emplace(device_id, ScanRecord{scan_result});
-  auto &record = it->second;
-  if (!inserted) {
-    MergeScanPacket(record.result, scan_result, is_scan_response);
-  }
+  auto &record =
+      scan_records_.try_emplace(device_id, ScanRecord{scan_result})
+          .first->second;
+  MergeScanPacket(record, scan_result, is_scan_response);
   if (is_connectable.value_or(false)) {
     record.heard_connectable = true;
   }
@@ -193,16 +191,19 @@ void UniversalBlePlugin::PushScanResultLocked(
   }
 }
 
-// Merges `packet` into what the scan already knows of its device. An
-// advertisement replaces the fields it carries; its scan response adds to
-// them, since the two carry different parts of the device's data. Fields a
-// packet does not carry are kept.
-void UniversalBlePlugin::MergeScanPacket(UniversalBleScanResult &merged,
+// Merges `packet` into what the scan already knows of its device. Name, RSSI
+// and pairing state are the latest any packet carried. The lists are those
+// of the device's latest advertisement, plus the entries of its latest scan
+// response that the advertisement lacks, since the two carry different parts
+// of the device's data. A packet replaces the lists it carries and keeps the
+// others. Idempotent for the packet `record` was created from.
+void UniversalBlePlugin::MergeScanPacket(ScanRecord &record,
                                          const UniversalBleScanResult &packet,
                                          const bool is_scan_response) {
   const auto has_items = [](const auto *value) {
     return value != nullptr && !value->empty();
   };
+  auto &merged = record.result;
   // A shortened name does not replace the complete one.
   if (has_items(packet.name()) &&
       !(has_items(merged.name()) &&
@@ -215,45 +216,48 @@ void UniversalBlePlugin::MergeScanPacket(UniversalBleScanResult &merged,
   if (packet.rssi() != nullptr) {
     merged.set_rssi(packet.rssi());
   }
-  if (has_items(packet.services())) {
-    auto services = *packet.services();
-    if (is_scan_response && has_items(merged.services())) {
-      for (const auto &service : *merged.services()) {
-        if (std::find(services.begin(), services.end(), service) ==
-            services.end()) {
-          services.push_back(service);
-        }
-      }
+  auto &lists =
+      is_scan_response ? record.scan_response : record.advertisement;
+  if (has_items(packet.services()))
+    lists.services = *packet.services();
+  if (has_items(packet.service_data()))
+    lists.service_data = *packet.service_data();
+  if (has_items(packet.manufacturer_data_list()))
+    lists.manufacturer_data = *packet.manufacturer_data_list();
+
+  const auto &advertisement = record.advertisement;
+  const auto &scan_response = record.scan_response;
+  auto services = advertisement.services;
+  for (const auto &service : scan_response.services) {
+    if (std::find(services.begin(), services.end(), service) ==
+        services.end()) {
+      services.push_back(service);
     }
+  }
+  // On a UUID in both, the advertisement's data is kept.
+  auto service_data = advertisement.service_data;
+  service_data.insert(scan_response.service_data.begin(),
+                      scan_response.service_data.end());
+  const auto same = [](const flutter::EncodableValue &a,
+                       const flutter::EncodableValue &b) {
+    const auto *x = custom_value_if<UniversalManufacturerData>(a);
+    const auto *y = custom_value_if<UniversalManufacturerData>(b);
+    return x != nullptr && y != nullptr && *x == *y;
+  };
+  auto manufacturer_data = advertisement.manufacturer_data;
+  for (const auto &entry : scan_response.manufacturer_data) {
+    if (std::none_of(
+            manufacturer_data.begin(), manufacturer_data.end(),
+            [&](const auto &existing) { return same(existing, entry); })) {
+      manufacturer_data.push_back(entry);
+    }
+  }
+  if (!services.empty())
     merged.set_services(services);
-  }
-  if (has_items(packet.service_data())) {
-    auto data = *packet.service_data();
-    if (is_scan_response && has_items(merged.service_data())) {
-      data.insert(merged.service_data()->begin(),
-                  merged.service_data()->end());
-    }
-    merged.set_service_data(data);
-  }
-  if (has_items(packet.manufacturer_data_list())) {
-    auto data = *packet.manufacturer_data_list();
-    if (is_scan_response && has_items(merged.manufacturer_data_list())) {
-      const auto same = [](const flutter::EncodableValue &a,
-                           const flutter::EncodableValue &b) {
-        const auto *x = custom_value_if<UniversalManufacturerData>(a);
-        const auto *y = custom_value_if<UniversalManufacturerData>(b);
-        return x != nullptr && y != nullptr && *x == *y;
-      };
-      for (const auto &record : *merged.manufacturer_data_list()) {
-        if (std::none_of(data.begin(), data.end(), [&](const auto &entry) {
-              return same(entry, record);
-            })) {
-          data.push_back(record);
-        }
-      }
-    }
-    merged.set_manufacturer_data_list(data);
-  }
+  if (!service_data.empty())
+    merged.set_service_data(service_data);
+  if (!manufacturer_data.empty())
+    merged.set_manufacturer_data_list(manufacturer_data);
 }
 
 // Requires scan_mutex_. Filters the result and queues it for Flutter.
@@ -280,11 +284,11 @@ void UniversalBlePlugin::ReportScanResultLocked(
 // Reports a held advertisement whose scan response did not come in time.
 //
 // Windows can go seconds without handing the watcher a device's scan
-// response, so a result still without a name then takes the one Windows
-// keeps for the device from the scan responses it did see. Creating the
-// BluetoothLEDevice reads Windows' own record and starts no inquiry, and an
-// unknown address answers at once. A scan response that arrives meanwhile
-// wins: it is reported, and this report is dropped.
+// response, so a result still without a name is then reported again with
+// the name Windows keeps for the device from the scan responses it did see.
+// Creating the BluetoothLEDevice reads Windows' own record and starts no
+// inquiry, but it is not waited for before the first report, so a slow one
+// cannot hold the device's results back.
 fire_and_forget UniversalBlePlugin::ReportHeldScanResultAsync(
     std::string device_id, const uint64_t scan_generation) {
   constexpr auto kScanResponseWait = std::chrono::milliseconds(500);
@@ -293,7 +297,10 @@ fire_and_forget UniversalBlePlugin::ReportHeldScanResultAsync(
     co_return;
   try {
     co_await Unleased(plugin, winrt::resume_after(kScanResponseWait));
-    bool needs_name = false;
+    const auto has_name = [](const ScanRecord &record) {
+      const auto *name = record.result.name();
+      return name != nullptr && !name->empty();
+    };
     {
       std::lock_guard lock(scan_mutex_);
       if (scan_generation != scan_generation_)
@@ -302,32 +309,31 @@ fire_and_forget UniversalBlePlugin::ReportHeldScanResultAsync(
       if (it == scan_records_.end() ||
           it->second.wait != ScanResponseWait::kHeld)
         co_return;
-      const auto *name = it->second.result.name();
-      needs_name = name == nullptr || name->empty();
+      it->second.wait = ScanResponseWait::kDone;
+      ReportScanResultLocked(it->second.result);
+      if (has_name(it->second))
+        co_return;
     }
     std::string name;
-    if (needs_name) {
-      try {
-        const auto device = co_await Unleased(
-            plugin, BluetoothLEDevice::FromBluetoothAddressAsync(
-                        str_to_mac_address(device_id)));
-        if (device)
-          name = to_string(device.Name());
-      } catch (const hresult_error &) {
-        LogCurrentException("ReportHeldScanResult name");
-      }
+    try {
+      const auto device = co_await Unleased(
+          plugin, BluetoothLEDevice::FromBluetoothAddressAsync(
+                      str_to_mac_address(device_id)));
+      if (device)
+        name = to_string(device.Name());
+    } catch (const hresult_error &) {
+      LogCurrentException("ReportHeldScanResult name");
     }
+    if (name.empty())
+      co_return;
     std::lock_guard lock(scan_mutex_);
     if (scan_generation != scan_generation_)
       co_return;
+    // A packet that brought a name meanwhile has been reported with it.
     const auto it = scan_records_.find(device_id);
-    if (it == scan_records_.end() ||
-        it->second.wait != ScanResponseWait::kHeld)
+    if (it == scan_records_.end() || has_name(it->second))
       co_return;
-    it->second.wait = ScanResponseWait::kDone;
-    const auto *current = it->second.result.name();
-    if (!name.empty() && (current == nullptr || current->empty()))
-      it->second.result.set_name(name);
+    it->second.result.set_name(name);
     ReportScanResultLocked(it->second.result);
   } catch (const PluginGone &) {
   } catch (...) {

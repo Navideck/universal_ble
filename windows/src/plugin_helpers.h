@@ -143,8 +143,10 @@ struct CharacteristicLookup {
   }
 };
 
-// The first match in handle order wins when a UUID occurs more than once.
-// Windows answers Cached with an empty result when it has not cached the
+// A service UUID can occur more than once; its instances are searched in
+// handle order, and the first that has the characteristic wins, as does the
+// first match when the characteristic UUID occurs more than once. Windows
+// answers Cached with an empty result when it has not cached the
 // device's database, for example when autoConnect brought the link up, so a
 // miss is checked once more against the device.
 inline IAsyncAction
@@ -169,24 +171,25 @@ LookupCharacteristicAsync(BluetoothLEDevice device, std::string service_uuid,
       out->absent = true;
       continue;
     }
-    const auto characteristics =
-        co_await services.Services().GetAt(0).GetCharacteristicsForUuidAsync(
-            characteristic_guid, mode);
-    if (characteristics.Status() != GattCommunicationStatus::Success) {
-      out->error = create_flutter_error_from_gatt_result(
-          characteristics.Status(), characteristics.ProtocolError());
-      co_return;
+    for (const auto &service : services.Services()) {
+      const auto characteristics =
+          co_await service.GetCharacteristicsForUuidAsync(characteristic_guid,
+                                                          mode);
+      if (characteristics.Status() != GattCommunicationStatus::Success) {
+        out->error = create_flutter_error_from_gatt_result(
+            characteristics.Status(), characteristics.ProtocolError());
+        co_return;
+      }
+      if (characteristics.Characteristics().Size() != 0) {
+        out->error.reset();
+        out->characteristic = characteristics.Characteristics().GetAt(0);
+        co_return;
+      }
     }
-    if (characteristics.Characteristics().Size() == 0) {
-      out->error = create_flutter_error(
-          UniversalBleErrorCode::kCharacteristicNotFound,
-          "Characteristic not found");
-      out->absent = true;
-      continue;
-    }
-    out->error.reset();
-    out->characteristic = characteristics.Characteristics().GetAt(0);
-    co_return;
+    out->error = create_flutter_error(
+        UniversalBleErrorCode::kCharacteristicNotFound,
+        "Characteristic not found");
+    out->absent = true;
   }
 }
 
@@ -276,6 +279,18 @@ GattFailure(const std::shared_ptr<Connection> &connection,
         "Device disconnected during " + std::string(activity));
   }
   return CurrentExceptionAsFlutterError();
+}
+
+// Called right before a request goes out. An autoConnect link that dropped
+// after the request was admitted fails it rather than sending it on the
+// link Windows re-established, which Dart has been told is a new one.
+inline void ThrowIfLinkDropped(const Connection &connection,
+                               const uint64_t link) {
+  if (connection.link.load() != link) {
+    throw create_flutter_error(
+        UniversalBleErrorCode::kDeviceDisconnected,
+        "Device disconnected before the request was sent");
+  }
 }
 
 [[nodiscard]] inline GattDescriptor

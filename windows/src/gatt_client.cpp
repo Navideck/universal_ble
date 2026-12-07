@@ -98,6 +98,7 @@ fire_and_forget UniversalBlePlugin::ReadValueAsync(
           UniversalBleErrorCode::kCharacteristicDoesNotSupportRead,
           "Characteristic does not support read");
     }
+    ThrowIfLinkDropped(*connection, live.link);
     auto request =
         gatt_characteristic.ReadValueAsync(BluetoothCacheMode::Uncached);
     turn.Issued();
@@ -156,6 +157,7 @@ fire_and_forget UniversalBlePlugin::WriteValueAsync(
           UniversalBleErrorCode::kCharacteristicDoesNotSupportWrite,
           "Characteristic does not support Write");
     }
+    ThrowIfLinkDropped(*connection, live.link);
     auto request = gatt_characteristic.WriteValueWithResultAsync(
         from_bytevc(value), without_response
                                 ? GattWriteOption::WriteWithoutResponse
@@ -204,6 +206,7 @@ fire_and_forget UniversalBlePlugin::ReadDescriptorValueAsync(
     const auto gatt_descriptor = FirstDescriptorOrThrow(found, descriptor);
     if (!co_await Unleased(plugin, AwaitIssueTurnAsync(turn.Pending())))
       throw IssueTurnTimeout();
+    ThrowIfLinkDropped(*connection, live.link);
     auto request = gatt_descriptor.ReadValueAsync(BluetoothCacheMode::Uncached);
     turn.Issued();
     const auto read = co_await Unleased(plugin, std::move(request));
@@ -247,6 +250,7 @@ fire_and_forget UniversalBlePlugin::WriteDescriptorValueAsync(
     const auto gatt_descriptor = FirstDescriptorOrThrow(found, descriptor);
     if (!co_await Unleased(plugin, AwaitIssueTurnAsync(turn.Pending())))
       throw IssueTurnTimeout();
+    ThrowIfLinkDropped(*connection, live.link);
     auto request = gatt_descriptor.WriteValueWithResultAsync(from_bytevc(value));
     turn.Issued();
     const auto write = co_await Unleased(plugin, std::move(request));
@@ -301,12 +305,14 @@ fire_and_forget UniversalBlePlugin::RefreshSubscriptionsAsync(
     std::vector<CharacteristicKey> keys;
     BluetoothLEDevice device{nullptr};
     uint64_t services_changes = 0;
+    uint64_t link = 0;
     {
       std::lock_guard lock(connections_mutex_);
       if (connection->closed.load())
         co_return;
       device = connection->objects.device;
       services_changes = connection->services_changes;
+      link = connection->link.load();
       for (const auto &[key, subscription] :
            connection->objects.subscriptions) {
         if (subscription.token.has_value())
@@ -327,7 +333,7 @@ fire_and_forget UniversalBlePlugin::RefreshSubscriptionsAsync(
           co_await Unleased(plugin, ResolveCharacteristicAsync(
                                         connection, device, key, lookup));
           if (!lookup->error.has_value()) {
-            added = RegisterValueChangedHandler(connection, key.first,
+            added = RegisterValueChangedHandler(connection, link, key.first,
                                                 key.second,
                                                 lookup->characteristic);
           }
@@ -347,8 +353,11 @@ fire_and_forget UniversalBlePlugin::RefreshSubscriptionsAsync(
           std::lock_guard lock(connections_mutex_);
           auto &subscriptions = connection->objects.subscriptions;
           const auto it = subscriptions.find(key);
+          // A link drop has also dropped the subscriptions, so any that
+          // match `key` now were made on the next link.
           superseded = connection->closed.load() ||
-                       connection->services_changes != services_changes;
+                       connection->services_changes != services_changes ||
+                       connection->link.load() != link;
           if (superseded || it == subscriptions.end() ||
               !it->second.token.has_value()) {
             stale = lookup->characteristic;
@@ -620,6 +629,9 @@ fire_and_forget UniversalBlePlugin::SetNotifiableAsync(
       std::lock_guard lock(connections_mutex_);
       if (connection->closed.load())
         throw ConnectionClosed{};
+      // Under the lock, so the claim cannot land in the subscriptions of the
+      // next link: a drop swaps them out under it.
+      ThrowIfLinkDropped(*connection, live.link);
       auto &subscription = connection->objects.subscriptions[key];
       if (subscription.operation != 0) {
         throw create_flutter_error(
@@ -633,7 +645,7 @@ fire_and_forget UniversalBlePlugin::SetNotifiableAsync(
     }
     if (enabling && !subscribed) {
       provisional_token = RegisterValueChangedHandler(
-          connection, service, characteristic, gatt_characteristic);
+          connection, live.link, service, characteristic, gatt_characteristic);
     }
 
     auto request =
@@ -699,29 +711,33 @@ fire_and_forget UniversalBlePlugin::SetNotifiableAsync(
 }
 
 event_token UniversalBlePlugin::RegisterValueChangedHandler(
-    const std::shared_ptr<Connection> &connection,
+    const std::shared_ptr<Connection> &connection, const uint64_t link,
     const std::string &service_id, const std::string &characteristic_id,
     const GattCharacteristic &characteristic) {
   return characteristic.ValueChanged(Guarded(
-      [this, weak_connection = std::weak_ptr(connection),
+      [this, weak_connection = std::weak_ptr(connection), link,
        device_id = mac_address_to_str(connection->address), service_id,
        characteristic_id](const GattCharacteristic &,
                           const GattValueChangedEventArgs &args) {
-        GattCharacteristicValueChanged(weak_connection, device_id, service_id,
-                                       characteristic_id, args);
+        GattCharacteristicValueChanged(weak_connection, link, device_id,
+                                       service_id, characteristic_id, args);
       }));
 }
 
+// Checked again on the platform thread: a drop posts its disconnect after
+// raising `link`, so a value posted after the disconnect is not delivered.
 void UniversalBlePlugin::GattCharacteristicValueChanged(
-    const std::weak_ptr<Connection> &weak_connection,
+    const std::weak_ptr<Connection> &weak_connection, const uint64_t link,
     const std::string &device_id, const std::string &service_id,
     const std::string &characteristic_id,
     const GattValueChangedEventArgs &args) {
+  const auto is_current = [link](const std::shared_ptr<Connection> &record) {
+    return record && !record->closed.load() && record->link.load() == link;
+  };
   try {
-    const auto connection = weak_connection.lock();
-    if (!connection || connection->closed.load()) {
+    if (!is_current(weak_connection.lock())) {
       UniversalBleLogger::LogDebug(
-          "Ignoring notification from a closed connection");
+          "Ignoring a notification from a closed connection or dropped link");
       return;
     }
     const auto bytes = to_bytevc(args.CharacteristicValue());
@@ -731,11 +747,10 @@ void UniversalBlePlugin::GattCharacteristicValueChanged(
         " len=" + std::to_string(bytes.size()));
 
     const auto timestamp = GetCurrentTimestampMillis();
-    PostCentralReport([weak_connection, device_id, service_id,
+    PostCentralReport([is_current, weak_connection, device_id, service_id,
                        characteristic_id, bytes,
                        timestamp](UniversalBleCallbackChannel *channel) {
-      const auto current = weak_connection.lock();
-      if (!current || current->closed.load()) {
+      if (!is_current(weak_connection.lock())) {
         return;
       }
       channel->OnValueChanged(device_id, characteristic_id, &service_id, bytes,

@@ -36,10 +36,22 @@
 #include <vector>
 
 namespace universal_ble {
+// The list fields of a device's packets of one kind, advertisement or scan
+// response. A packet replaces the lists it carries and keeps the others.
+struct AdvertisedLists {
+  flutter::EncodableList services;
+  flutter::EncodableMap service_data;
+  flutter::EncodableList manufacturer_data;
+};
+
 // What one scan knows about one device.
 struct ScanRecord {
-  // Every packet merged so far, as reported.
+  // What is reported: every packet merged so far (MergeScanPacket).
   UniversalBleScanResult result;
+  // What the lists of `result` are built from, so each scan response
+  // replaces the previous one instead of piling up behind it.
+  AdvertisedLists advertisement;
+  AdvertisedLists scan_response;
   // Heard in a connectable packet; a scan response does not say.
   bool heard_connectable = false;
   ScanResponseWait wait = ScanResponseWait::kNone;
@@ -134,6 +146,10 @@ struct Connection {
   // an autoConnect connection is down and Windows re-establishes it
   // (GattSession.MaintainConnection).
   bool connected = false;
+  // Counts the link drops of an autoConnect connection. A request admitted,
+  // or a subscription made, while one link was up neither goes out on nor
+  // reports from the next. Readable without the lock.
+  std::atomic<uint64_t> link{0};
   // Set when the record leaves the plugin's map, which it is in exactly
   // while this is false. Readable without the lock.
   std::atomic<bool> closed{false};
@@ -162,11 +178,12 @@ struct ServiceDiscovery {
   bool stale = false;
 };
 
-// A connected record with its device and session, read under the lock.
+// A connected record with its device, session and link, read under the lock.
 struct LiveConnection {
   std::shared_ptr<Connection> connection;
   BluetoothLEDevice device{nullptr};
   GattSession session{nullptr};
+  uint64_t link = 0;
 };
 
 // A characteristic of a service the peripheral role publishes.
@@ -356,12 +373,14 @@ private:
   // thread, where requests arrive in call order.
   [[nodiscard]] IssueOrder::Turn
   TakeIssueTurn(const std::shared_ptr<Connection> &connection);
+  // A handler for a subscription made on `link` (Connection::link); it
+  // reports nothing once that link has dropped.
   [[nodiscard]] event_token RegisterValueChangedHandler(
-      const std::shared_ptr<Connection> &connection,
+      const std::shared_ptr<Connection> &connection, uint64_t link,
       const std::string &service_id, const std::string &characteristic_id,
       const GattCharacteristic &characteristic);
   void GattCharacteristicValueChanged(
-      const std::weak_ptr<Connection> &connection,
+      const std::weak_ptr<Connection> &connection, uint64_t link,
       const std::string &device_id, const std::string &service_id,
       const std::string &characteristic_id,
       const GattValueChangedEventArgs &args);
@@ -424,7 +443,7 @@ private:
                             std::optional<bool> is_connectable,
                             bool is_scan_response, bool expects_scan_response);
   void ReportScanResultLocked(UniversalBleScanResult scan_result);
-  static void MergeScanPacket(UniversalBleScanResult &merged,
+  static void MergeScanPacket(ScanRecord &record,
                               const UniversalBleScanResult &packet,
                               bool is_scan_response);
   fire_and_forget ReportHeldScanResultAsync(std::string device_id,
