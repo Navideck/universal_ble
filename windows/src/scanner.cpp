@@ -1,5 +1,5 @@
 // Scanning: the advertisement watcher, merging packets into one result per
-// device, and the paired-device lookup.
+// device, and the paired-device watcher.
 #include "universal_ble_plugin.h"
 
 #include "plugin_helpers.h"
@@ -19,7 +19,6 @@ std::optional<FlutterError> UniversalBlePlugin::StartScan(
   }
 
   try {
-    // A new watcher gives every native event a distinct scan identity.
     DisposeAdvertisementWatcher();
     uint64_t scan_generation = 0;
     {
@@ -30,22 +29,16 @@ std::optional<FlutterError> UniversalBlePlugin::StartScan(
     }
     StartPairedDeviceWatcher(scan_generation);
 
-    // A new watcher for every scan; DisposeAdvertisementWatcher above
-    // released the previous one.
+    // A new watcher for every scan, so packets the previous one still
+    // delivers are told apart (scan_watcher_).
     bluetooth_le_watcher_ = BluetoothLEAdvertisementWatcher();
     bluetooth_le_watcher_.ScanningMode(BluetoothLEScanningMode::Active);
-    // Guarded defensively: AllowExtendedAdvertisements requires
-    // UniversalApiContract v10 (Windows 10 2004+), which not every supported
-    // host provides. The #373 field dump showed construction and StartScan
-    // completing on Windows 10 1909 before the advertisement callback ran, so
-    // this call is not what faults on the affected host, and the guard stays
-    // for hosts where the property is genuinely unavailable. Scans continue
-    // with legacy advertisements only.
+    // AllowExtendedAdvertisements needs Windows 10 2004 (UniversalApiContract
+    // v10) and a Bluetooth 5 adapter. Without them, scans see legacy
+    // advertisements only.
     try {
       bluetooth_le_watcher_.AllowExtendedAdvertisements(true);
     } catch (const hresult_error &err) {
-      // Expected on Windows builds before 10.0.19041, or on adapters without
-      // Bluetooth 5 support.
       UniversalBleLogger::LogWarning(
           "Extended advertisements unavailable hr=" +
           std::to_string(err.code()) + " msg=" + to_string(err.message()));
@@ -488,7 +481,7 @@ bool UniversalBlePlugin::ApplyKnownDeviceLocked(
   return changed;
 }
 
-/// Advertisement received from advertisementWatcher
+// Turns one packet from the scan's watcher into a scan result.
 void UniversalBlePlugin::BluetoothLeWatcherReceived(
     const BluetoothLEAdvertisementWatcher &sender,
     const BluetoothLEAdvertisementReceivedEventArgs &args) {
@@ -556,7 +549,6 @@ void UniversalBlePlugin::BluetoothLeWatcherReceived(
       universal_scan_result.set_service_data(&service_data_map);
     }
 
-
     // The scan-response flag comes from the advertisement type and not from
     // BluetoothLEAdvertisementReceivedEventArgs::IsScanResponse: the property
     // exists only since Windows 10 2004 (UniversalApiContract v10), so on
@@ -575,10 +567,8 @@ void UniversalBlePlugin::BluetoothLeWatcherReceived(
     // through `require`: its conversion is noexcept, so a failed
     // QueryInterface leaves a null object instead of throwing, and calling the
     // property then faults on a null vtable. The access violation bypasses the
-    // catch below and kills the process (#373). Query the interface explicitly
-    // and, when it is missing, fall back to the advertisement type, which
-    // answers only for legacy advertisements: anything else stays unknown
-    // (null), so the caller is told nothing rather than "not connectable".
+    // catch below and kills the process (#373). So the interface is queried
+    // explicitly.
     std::optional<bool> connectable;
     const auto connectable_args =
         args.try_as<IBluetoothLEAdvertisementReceivedEventArgs2>();
@@ -591,8 +581,10 @@ void UniversalBlePlugin::BluetoothLeWatcherReceived(
     } else {
       // Windows 10 before 2004 has no IsConnectable, but a legacy
       // advertisement's type answers it: ADV_IND and ADV_DIRECT_IND accept
-      // connections, ADV_SCAN_IND and ADV_NONCONN_IND do not. A scan response
-      // stays unknown here and takes the device's advertisements' answer.
+      // connections, ADV_SCAN_IND and ADV_NONCONN_IND do not. Any other
+      // packet stays unknown (null), so the caller is told nothing rather
+      // than "not connectable"; a scan response then takes the answer of the
+      // device's advertisements.
       switch (type) {
         case BluetoothLEAdvertisementType::ConnectableUndirected:
         case BluetoothLEAdvertisementType::ConnectableDirected:
@@ -621,9 +613,9 @@ void UniversalBlePlugin::BluetoothLeWatcherReceived(
     // scan, as in Microsoft's discovery sample.
     if (sender != scan_watcher_)
       return;
-    // Pairing state and a fallback name come from the paired devices, listed
-    // when the scan started. Until that list is in, the pairing state is
-    // unknown and is left unset.
+    // Pairing state and a fallback name come from the paired-device watcher
+    // (StartPairedDeviceWatcher). Until it has listed the paired devices, a
+    // device not among them so far has its pairing state left unset.
     ApplyKnownDeviceLocked(universal_scan_result);
     PushScanResultLocked(universal_scan_result, connectable, is_scan_response,
                          expects_scan_response);

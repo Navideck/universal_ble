@@ -448,9 +448,7 @@ IAsyncAction UniversalBlePlugin::DiscoverServicesOnceAsync(
     BluetoothLEDevice device, bool with_descriptors,
     std::shared_ptr<ServiceDiscovery> out) {
   try {
-    // ConfirmLinkAsync read the services from the device when the link came
-    // up, so they are not read again. The device is read only when Windows
-    // has not cached them.
+    // The device is read only when Windows has not cached the services.
     auto services =
         co_await device.GetGattServicesAsync(BluetoothCacheMode::Cached);
     if (services.Status() != GattCommunicationStatus::Success ||
@@ -520,7 +518,7 @@ IAsyncAction UniversalBlePlugin::DiscoverServicesOnceAsync(
                  code == RO_E_CLOSED;
     out->error = CurrentExceptionAsFlutterError();
   } catch (...) {
-    // An exception must not leave a WinRT coroutine.
+    // Every error is reported through `out`, the stale ones above included.
     out->error = CurrentExceptionAsFlutterError();
   }
 }

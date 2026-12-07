@@ -15,9 +15,10 @@ inline void WaitForCallbacksWithoutMessagePump(
   }
 }
 
-// Close admission before waiting. Workers that outlive the drain must own
-// their state and avoid caller-owned resources. If pinning fails, keep
-// waiting because a host could otherwise unload the running worker code.
+// Waits up to `timeout` for the leases of `operations`, which the caller has
+// closed. A worker still running after that must own its state, and the DLL
+// is pinned so its code stays loaded; if pinning fails, this waits for it
+// after all, since a host could otherwise unload the code it is running.
 template <typename KeepModuleLoaded>
 void DrainConnectionCleanup(
     const AsyncOperationTracker &operations,

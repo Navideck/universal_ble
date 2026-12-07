@@ -86,13 +86,10 @@ UniversalBlePlugin::~UniversalBlePlugin() {
   }
   ResetState();
   ClearServices();
+  // Give the closes scheduled above up to 3 s. Each owns its WinRT objects
+  // and never touches this instance, so one stalled in a WinRT call can
+  // outlive it, and still log, with the DLL pinned.
   cleanup_operations_.Close();
-  // Disposal owns its WinRT objects and leases, and never accesses the plugin
-  // instance. A stalled WinRT call can outlive the engine if the DLL
-  // stays loaded.
-  // Keep disposal failure logs to diagnose handler removal and Close()
-  // failures. If the DLL is pinned at the deadline, those logs may reach
-  // stdout after engine teardown.
   DrainConnectionCleanup(cleanup_operations_, std::chrono::seconds(3),
                          KeepModuleLoaded);
   ui_thread_handler_.Shutdown();
@@ -268,8 +265,7 @@ void UniversalBlePlugin::GetSystemDevices(
   GetSystemDevicesAsync(with_services_str, result);
 }
 
-/// Helper Methods
-
+// Finds the Bluetooth radio and reports its state from then on.
 void UniversalBlePlugin::InitializeAsync() {
   const auto callback_operations = callback_operations_;
   const auto publish_result = [this, callback_operations](
@@ -396,8 +392,7 @@ fire_and_forget UniversalBlePlugin::PairAsync(
                           const DevicePairingRequestedEventArgs &args) {
             PairingRequestedHandler(args);
           });
-      // DevicePairingKinds => None, ConfirmOnly, DisplayPin, ProvidePin,
-      // ConfirmPinMatch, ProvidePasswordCredential
+      // Only the kinds PairingRequestedHandler can complete are offered.
       pair_result = co_await Unleased(
           plugin, custom_pairing.PairAsync(DevicePairingKinds::ConfirmOnly |
                                                DevicePairingKinds::ProvidePin,
@@ -459,10 +454,11 @@ void UniversalBlePlugin::RadioStateChanged(const Radio &sender,
   }
 }
 
-/**
- * @brief In some cases, it helps to reset the whole Bluetooth state to get
- * rid of any dangling connections, before scanning or connecting.
- */
+// The LE devices connected to Windows, by this app or any other. With
+// `with_services`, only those with one of them in Windows' GATT cache.
+//
+// Like every call that creates a BluetoothLEDevice, it runs on the thread
+// pool (see ConnectAsync).
 fire_and_forget UniversalBlePlugin::GetSystemDevicesAsync(
     std::vector<std::string> with_services,
     std::function<void(ErrorOr<flutter::EncodableList> reply)> result) {
@@ -514,6 +510,7 @@ fire_and_forget UniversalBlePlugin::GetSystemDevicesAsync(
               flutter::CustomEncodableValue(universal_scan_result));
         }
       } catch (...) {
+        // A device that cannot be opened or queried is left out.
       }
     }
     reply(std::move(results));

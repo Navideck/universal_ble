@@ -28,7 +28,8 @@ std::string to_hexstring(const std::vector<uint8_t> &bytes);
 bool is_little_endian();
 bool is_windows11_or_greater();
 
-/// Creates a FlutterError with the error code enum in details
+/// Creates a FlutterError whose code, and details unless given, are the
+/// integer value of `code`.
 FlutterError create_flutter_error(UniversalBleErrorCode code,
                                   const std::string &message = "",
                                   const std::string &details = "");

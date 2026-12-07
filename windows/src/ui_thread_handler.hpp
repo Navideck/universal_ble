@@ -11,6 +11,10 @@
 #include <mutex>
 #include <optional>
 
+// Runs functions on the platform thread, posted from any thread, through a
+// message to the Flutter window. Functions posted before the window's first
+// message wait for it. Shutdown drops the queued functions and refuses new
+// ones; call it before anything they use is destroyed.
 class UniversalBleUiThreadHandler {
 public:
   explicit UniversalBleUiThreadHandler(

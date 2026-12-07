@@ -33,7 +33,7 @@ ErrorOr<BleConnectionState> UniversalBlePlugin::GetConnectionState(
 std::optional<FlutterError> UniversalBlePlugin::Connect(
     const std::string &device_id, const bool *auto_connect,
     const ConnectionPlatformConfig *platform_config) {
-  // Note: platformConfig carries platform-specific options
+  // platform_config has Apple and Android options only; Windows has none.
   StartConnect(str_to_mac_address(device_id),
                auto_connect != nullptr && *auto_connect);
   return std::nullopt;

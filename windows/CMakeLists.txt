@@ -6,7 +6,7 @@ include(FetchContent)
 set(CPPWINRT_VERSION "2.0.220418.1")
 set(PLUGIN_NAME "universal_ble_plugin")
 
-# ############### NuGet intall begin ################
+# ############### NuGet install begin ################
 FetchContent_Declare(nuget
   URL "https://dist.nuget.org/win-x86-commandline/v6.0.0/nuget.exe"
   URL_HASH SHA256=04eb6c4fe4213907e2773e1be1bbbd730e9a655a3c9c58387ce8d4a714a5b9e1

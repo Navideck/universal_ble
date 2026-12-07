@@ -14,7 +14,7 @@ namespace universal_ble {
 // the field null instead of inventing a state, so `connectableOnly` does not
 // drop devices the host cannot classify. A scan response for a device already
 // heard connectable still resolves to connectable, because that answer comes
-// from the cache rather than from the packet.
+// from what the scan already heard rather than from the packet.
 inline std::optional<bool> DeriveConnectableState(
     const std::optional<bool> is_connectable, const bool is_scan_response,
     const bool address_heard_connectable) {

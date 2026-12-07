@@ -32,7 +32,7 @@ ErrorOr<PeripheralReadinessState> UniversalBlePlugin::GetReadinessState() {
                         : PeripheralReadinessState::kUnknown;
   }
   // Peripheral role depends on the adapter. Until the adapter has answered,
-  // assume it is supported, as before.
+  // it is assumed to be supported.
   if (!peripheral_role_supported_.value_or(true)) {
     return PeripheralReadinessState::kUnsupported;
   }
@@ -155,7 +155,8 @@ ErrorOr<flutter::EncodableList> UniversalBlePlugin::GetSubscribedClients(
 }
 
 std::optional<FlutterError> UniversalBlePlugin::ClearPendingNotifications(const std::string *device_id) {
-  // Windows submits synchronously; there is no plugin-owned notification queue.
+  // Each update goes straight to Windows; the plugin keeps no notification
+  // queue to clear.
   (void)device_id;
   return std::nullopt;
 }
@@ -573,7 +574,7 @@ fire_and_forget UniversalBlePlugin::PeripheralAddServiceAsync(
               Guarded([this](const auto &sender, const auto &args) {
                 PeripheralWriteRequestedAsync(sender, args);
               }));
-      characteristic_object->value_changed_token =
+      characteristic_object->subscribed_clients_changed_token =
           local_characteristic.SubscribedClientsChanged(
               Guarded([this](const auto &sender, const auto &args) {
                 PeripheralSubscribedClientsChanged(sender, args);
@@ -882,7 +883,7 @@ void UniversalBlePlugin::DisposePeripheralServiceProvider(
       characteristic_object->obj.WriteRequested(
           characteristic_object->write_requested_token);
       characteristic_object->obj.SubscribedClientsChanged(
-          characteristic_object->value_changed_token);
+          characteristic_object->subscribed_clients_changed_token);
     } catch (...) {
     }
   }
@@ -956,25 +957,6 @@ UniversalBlePlugin::ToPeripheralGattCharacteristicProperties(
       return GattCharacteristicProperties::ExtendedProperties;
     default:
       return GattCharacteristicProperties::None;
-  }
-}
-
-std::string UniversalBlePlugin::PeripheralAdvertisementStatusToString(
-    GattServiceProviderAdvertisementStatus status) {
-  switch (status) {
-    case GattServiceProviderAdvertisementStatus::Created:
-      return "Created";
-    case GattServiceProviderAdvertisementStatus::Started:
-      return "Started";
-    case GattServiceProviderAdvertisementStatus::Stopped:
-      return "Stopped";
-    case GattServiceProviderAdvertisementStatus::Aborted:
-      return "Aborted";
-    case GattServiceProviderAdvertisementStatus::
-        StartedWithoutAllAdvertisementData:
-      return "StartedWithoutAllAdvertisementData";
-    default:
-      return "Unknown";
   }
 }
 

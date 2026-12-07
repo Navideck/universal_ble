@@ -116,12 +116,13 @@ inline void LogCurrentException(const char *what) noexcept {
   Attempt(what, [] { throw; });
 }
 
-// A characteristic looked up from Windows' cache, or why it could not be.
+// A request's characteristic, from the connection's cache or a lookup, or
+// why it could not be found.
 //
 // Every lookup returns new objects, but they share their service with every
 // other lookup of it: Close() on one closes the service for all of them,
 // subscriptions included. So looked-up objects are released, never closed.
-// Only a disconnect closes anything, and then everything of the device.
+// Only closing the connection closes them, and then all of its services.
 struct CharacteristicLookup {
   GattCharacteristic characteristic{nullptr};
   std::optional<FlutterError> error;
@@ -297,7 +298,7 @@ struct ConnectFailure {
 inline bool KeepModuleLoaded() noexcept {
   static const wchar_t module_anchor = L'\0';
   HMODULE module = nullptr;
-  // Avoid stream output here: a blocked log sink could stall shutdown again.
+  // No logging here: a blocked log sink would stall shutdown.
   return GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
                                 GET_MODULE_HANDLE_EX_FLAG_PIN,
                             &module_anchor, &module) != FALSE;

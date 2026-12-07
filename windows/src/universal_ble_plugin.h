@@ -46,7 +46,7 @@ struct ScanRecord {
   ScanResponseWait wait = ScanResponseWait::kNone;
 };
 
-// A device Windows knows, from the lookup made when a scan starts.
+// A paired device, as the scan's paired-device watcher reports it.
 struct KnownDevice {
   bool is_paired = false;
   std::string name;
@@ -118,15 +118,16 @@ private:
 };
 
 // One connect() for an address, from the attempt until it is closed. The
-// fields after the constants are guarded by the plugin's connections_mutex_.
+// fields are guarded by the plugin's connections_mutex_, except the
+// constants, the atomics and `characteristics`, which has its own lock.
 struct Connection {
   Connection(uint64_t address, uint64_t generation, bool auto_connect)
       : address(address), generation(generation), auto_connect(auto_connect) {}
 
   const uint64_t address;
   const uint64_t generation;
-  // Written only while the record is connected, by a connect() asking for
-  // the other setting. Readable without the lock.
+  // Rewritten only while the record is connected, by a later connect()
+  // (StartConnect). Readable without the lock.
   std::atomic<bool> auto_connect;
   // Windows maintains the session, so it can re-establish a lost link.
   bool maintained = false;
@@ -141,52 +142,51 @@ struct Connection {
   // Holds the address from the attempt's first WinRT call until the objects
   // are closed, so a reconnect waits for the close.
   AddressCleanupGate::Reservation reservation;
+  // Numbers the CCCD writes, for Subscription::operation.
   uint64_t next_operation = 0;
   // Reads, writes, descriptor accesses and CCCD writes go out in call order.
   IssueOrder issue_order;
   // Not guarded by connections_mutex_; see CharacteristicCache.
   CharacteristicCache characteristics;
-  // Counts GattServicesChanged events, so a CCCD write that overlapped one
-  // refreshes subscriptions once it is done.
+  // Counts GattServicesChanged events. A CCCD write that overlapped one
+  // refreshes the subscriptions once it is done, and a subscription refresh
+  // that one overtook stops.
   uint64_t services_changes = 0;
 };
 
-// The result of one discovery pass. `stale` marks an error from a service
-// object that a Service Changed indication made invalid.
+// The result of one discovery pass. `stale` marks an error that a Service
+// Changed indication may have caused by making a service object invalid;
+// discovery is then tried again.
 struct ServiceDiscovery {
   flutter::EncodableList services;
   std::optional<FlutterError> error;
   bool stale = false;
 };
 
-// A connected record with its device, read under the lock.
+// A connected record with its device and session, read under the lock.
 struct LiveConnection {
   std::shared_ptr<Connection> connection;
   BluetoothLEDevice device{nullptr};
   GattSession session{nullptr};
 };
 
+// A characteristic of a service the peripheral role publishes.
 struct PeripheralGattCharacteristicObject {
   GattLocalCharacteristic obj = nullptr;
+  // The subscribed clients last seen, to tell who subscribed or left.
   IVectorView<GattSubscribedClient> stored_clients;
-  winrt::event_token value_changed_token;
+  winrt::event_token subscribed_clients_changed_token;
   winrt::event_token read_requested_token;
   winrt::event_token write_requested_token;
 };
 
+// A service the peripheral role publishes.
 struct PeripheralGattServiceProviderObject {
   GattServiceProvider obj = nullptr;
   winrt::event_token advertisement_status_changed_token;
+  // By lower-case characteristic UUID.
   std::map<std::string, std::unique_ptr<PeripheralGattCharacteristicObject>>
       characteristics;
-};
-
-enum class PeripheralBlePermission {
-  none,
-  readable,
-  writeable,
-  readEncryptionRequired,
-  writeEncryptionRequired,
 };
 
 class UniversalBlePlugin : public flutter::Plugin,
@@ -234,10 +234,10 @@ private:
   std::unique_ptr<UniversalBlePeripheralCallback> peripheral_callback_channel_;
 
   // PostCentralReport/PostPeripheralReport post callbacks that capture this
-  // instance's channel; the few posted directly capture `this` for other state.
-  // Both are safe because the destructor shuts this handler down before it
-  // resets the channels, and Shutdown drops still-queued callbacks instead of
-  // running them.
+  // instance's channel; callbacks posted directly capture `this`. Both are safe
+  // because the destructor shuts this handler down before it resets the
+  // channels, and Shutdown drops still-queued callbacks instead of running
+  // them.
   UniversalBleUiThreadHandler ui_thread_handler_;
   AsyncOperationTracker callback_operations_;
   AsyncOperationTracker cleanup_operations_;
@@ -247,6 +247,8 @@ private:
   // Unset until the default adapter has reported it.
   std::optional<bool> peripheral_role_supported_;
   RadioState old_radio_state_ = RadioState::Unknown;
+  // The current scan's watcher. Platform thread only: its callbacks compare
+  // their sender with scan_watcher_, the copy under scan_mutex_.
   BluetoothLEAdvertisementWatcher bluetooth_le_watcher_{nullptr};
 
   // One record per address, and the records' fields: connections_mutex_.
@@ -260,11 +262,13 @@ private:
   uint64_t scan_generation_ = 0;
   BluetoothLEAdvertisementWatcher scan_watcher_{nullptr};
   ScanFilterValues scan_filter_{};
-  // Paired LE devices by lower-case address, from the lookup for this scan.
+  // Paired LE devices by lower-case address, from the paired-device watcher.
   std::unordered_map<std::string, KnownDevice> known_devices_{};
   // DeviceInformation id to lower-case address, for Removed, which carries
   // only the id.
   std::unordered_map<std::string, std::string> paired_ids_{};
+  // The watcher has listed the paired devices: from now on, a device not
+  // among them is unpaired.
   bool pairing_state_known_ = false;
   std::unordered_map<std::string, ScanRecord> scan_records_{};
 
@@ -341,11 +345,11 @@ private:
   // is none, and kDeviceDisconnected while the record is not connected: an
   // autoConnect link that is down, or an attempt still running.
   LiveConnection RequireConnected(const std::string &device_id);
-  /// RequireConnected, and also throws kDeviceDisconnected when the link is
-  /// down. The record stays until WinRT reports the drop, so a request
-  /// submitted in between would otherwise be issued and fail with an
-  /// unrelated GATT status. A status read that throws counts as connected:
-  /// the operation itself reports the real error.
+  // RequireConnected, and also throws kDeviceDisconnected when the link is
+  // down. The record stays until WinRT reports the drop, so a request
+  // submitted in between would otherwise be issued and fail with an
+  // unrelated GATT status. A status read that throws counts as connected:
+  // the operation itself reports the real error.
   LiveConnection RequireLive(const std::string &device_id);
   // A place in the connection's request order. Take it on the platform
   // thread, where requests arrive in call order.
@@ -426,16 +430,16 @@ private:
   void BluetoothLeWatcherReceived(
       const BluetoothLEAdvertisementWatcher &sender,
       const BluetoothLEAdvertisementReceivedEventArgs &args);
-  // Peripheral runtime state
-  // Guarded by peripheral_mutex_. Pointers into it must not outlive the lock.
+  // Peripheral state, guarded by peripheral_mutex_.
+  // Services by lower-case UUID. Pointers into it must not outlive the lock.
   std::map<std::string, std::unique_ptr<PeripheralGattServiceProviderObject>>
       peripheral_service_provider_map_{};
-  /// Lowercased service UUIDs from the last successful `StartAdvertising` call.
-  /// Empty means all registered services were selected.
+  // Lower-case service UUIDs from the last successful StartAdvertising call.
+  // Empty means all registered services were selected.
   std::vector<std::string> peripheral_advertising_targets_lc_{};
+  // Advertises manufacturer data without a service (StartAdvertising).
   BluetoothLEAdvertisementPublisher advertisement_publisher_{nullptr};
   event_token advertisement_publisher_status_token_{};
-  event_revoker<IRadio> peripheral_radio_state_changed_revoker_;
   std::mutex peripheral_mutex_;
 
   // Peripheral helpers
@@ -460,8 +464,6 @@ private:
   static uint8_t ToGattProtocolError(int64_t status_code);
   static GattCharacteristicProperties ToPeripheralGattCharacteristicProperties(
       CharacteristicProperty property);
-  static std::string PeripheralAdvertisementStatusToString(
-      GattServiceProviderAdvertisementStatus status);
   static std::string ParsePeripheralBluetoothClientId(hstring client_id);
   static std::string ParsePeripheralBluetoothError(BluetoothError error);
   static void LogPeripheralNotificationResult(
