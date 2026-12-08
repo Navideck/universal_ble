@@ -456,7 +456,8 @@ fire_and_forget UniversalBlePlugin::ConfirmLinkAsync(
       std::optional<std::string> error;
       try {
         const auto services = co_await Unleased(
-            plugin, device.GetGattServicesAsync(BluetoothCacheMode::Uncached));
+            plugin, BoundedAsync(device.GetGattServicesAsync(
+                        BluetoothCacheMode::Uncached)));
         error = gatt_communication_status_to_error(services.Status());
       } catch (const PluginGone &) {
         throw;

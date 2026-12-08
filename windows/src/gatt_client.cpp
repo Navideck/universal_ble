@@ -105,8 +105,12 @@ fire_and_forget UniversalBlePlugin::GattRequestAsync(
     }
   } catch (const PluginGone &) {
   } catch (...) {
-    safe_reply(request.context, result,
-               GattFailure(connection, link, request.activity));
+    auto error = GattFailure(connection, link, request.activity);
+    UniversalBleLogger::LogError(std::string(request.tag) + "_FAILED <- " +
+                                 target + " " + error.message() + " (" +
+                                 CurrentExceptionAsFlutterError().message() +
+                                 ")");
+    safe_reply(request.context, result, std::move(error));
   }
 }
 

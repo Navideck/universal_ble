@@ -143,6 +143,31 @@ struct CharacteristicLookup {
   }
 };
 
+// A GATT query that may have to reach the device, given a time limit.
+// Right after a peripheral drops the link and is connected again, Windows
+// can leave an uncached query pending for well over ten seconds, until the
+// link next closes and the query is cancelled (HIL FIT-CONN-009). Past the
+// limit the query is cancelled and fails with ERROR_TIMEOUT, so the caller
+// can try again or report it. The limit leaves room for a large GATT table.
+//
+// Waits on a thread-pool thread; the caller holds no plugin lease meanwhile.
+template <typename Result>
+IAsyncOperation<Result> BoundedAsync(IAsyncOperation<Result> operation) {
+  constexpr auto kGattQueryLimit = std::chrono::seconds(5);
+  co_await winrt::resume_background();
+  const auto status = operation.wait_for(kGattQueryLimit);
+  if (status == AsyncStatus::Started) {
+    operation.Cancel();
+    throw hresult_error(HRESULT_FROM_WIN32(ERROR_TIMEOUT),
+                        L"The GATT query timed out");
+  }
+  // Windows cancels a pending query when the link closes. Its results then
+  // read as E_ILLEGAL_METHOD_CALL, so the cancellation is reported instead.
+  if (status == AsyncStatus::Canceled)
+    throw hresult_canceled();
+  co_return operation.GetResults();
+}
+
 // A service UUID can occur more than once; its instances are searched in
 // handle order, and the first that has the characteristic wins, as does the
 // first match when the characteristic UUID occurs more than once. Windows
@@ -158,7 +183,8 @@ LookupCharacteristicAsync(BluetoothLEDevice device, std::string service_uuid,
   for (const auto mode :
        {BluetoothCacheMode::Cached, BluetoothCacheMode::Uncached}) {
     const auto services =
-        co_await device.GetGattServicesForUuidAsync(service_guid, mode);
+        co_await BoundedAsync(
+            device.GetGattServicesForUuidAsync(service_guid, mode));
     out->absent = false;
     if (services.Status() != GattCommunicationStatus::Success) {
       out->error = create_flutter_error_from_gatt_result(
@@ -173,8 +199,8 @@ LookupCharacteristicAsync(BluetoothLEDevice device, std::string service_uuid,
     }
     for (const auto &service : services.Services()) {
       const auto characteristics =
-          co_await service.GetCharacteristicsForUuidAsync(characteristic_guid,
-                                                          mode);
+          co_await BoundedAsync(service.GetCharacteristicsForUuidAsync(
+              characteristic_guid, mode));
       if (characteristics.Status() != GattCommunicationStatus::Success) {
         out->error = create_flutter_error_from_gatt_result(
             characteristics.Status(), characteristics.ProtocolError());
