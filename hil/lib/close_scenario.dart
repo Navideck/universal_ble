@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter/widgets.dart';
 import 'package:universal_ble/universal_ble.dart';
@@ -10,7 +11,7 @@ import 'package:universal_ble_hil/src/hil_peripheral.dart';
 /// process exit, which must not wait for the pending operation.
 ///
 /// Build with `-t lib/close_scenario.dart` and:
-/// - `--dart-define=HIL_CLOSE_SCENARIO=connect|connected|subscribe`
+/// - `--dart-define=HIL_CLOSE_SCENARIO=<one of the cases in main>`
 /// - `--dart-define=HIL_READY_FILE=<path>`
 const _scenario = String.fromEnvironment('HIL_CLOSE_SCENARIO');
 const _readyFile = String.fromEnvironment('HIL_READY_FILE');
@@ -64,6 +65,23 @@ Future<void> main() async {
         // The fixture holds the CCC write, so the subscribe stays pending.
         await peripheral.command(_setCccDelay, pending);
         unawaited(peripheral.subscribe(HilUuid.notify).catchError((Object _) {}));
+      case 'read':
+        // The fixture holds the read's response.
+        await peripheral.armReadFault(delay: _pendingFor);
+        unawaited(peripheral.read(HilUuid.read).catchError((Object _) {
+          return Uint8List(0);
+        }));
+      case 'scan':
+        await UniversalBle.startScan();
+      case 'advertise':
+        await _advertise();
+      case 'everything':
+        // Every kind of resource the plugin holds, at once.
+        await peripheral.subscribe(HilUuid.multi);
+        await UniversalBle.startScan();
+        await _advertise();
+        await peripheral.command(_setCccDelay, pending);
+        unawaited(peripheral.subscribe(HilUuid.notify).catchError((Object _) {}));
       default:
         throw ArgumentError.value(_scenario, 'HIL_CLOSE_SCENARIO');
     }
@@ -73,6 +91,28 @@ Future<void> main() async {
   } catch (error) {
     File(_readyFile).writeAsStringSync('error: $error');
   }
+}
+
+/// Publishes a GATT service and advertises it. A machine whose adapter cannot
+/// act as a peripheral fails the scenario rather than passing it untested.
+Future<void> _advertise() async {
+  final readiness = await UniversalBlePeripheral.getAvailabilityState();
+  if (readiness != PeripheralReadinessState.ready) {
+    throw StateError('peripheral role not ready: $readiness');
+  }
+  const service = '7e57f001-7e57-4e57-8e57-7e5700000001';
+  await UniversalBlePeripheral.addService(BlePeripheralService(
+    uuid: service,
+    characteristics: [
+      BlePeripheralCharacteristic(
+        uuid: '7e57f002-7e57-4e57-8e57-7e5700000001',
+        properties: [CharacteristicProperty.read, CharacteristicProperty.notify],
+        permissions: [PeripheralAttributePermission.readable],
+        value: Uint8List.fromList('CLOSE'.codeUnits),
+      ),
+    ],
+  ));
+  await UniversalBlePeripheral.startAdvertising(services: [service]);
 }
 
 List<int> _uint16(int value) => [value & 0xff, value >> 8 & 0xff];

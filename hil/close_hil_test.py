@@ -23,7 +23,8 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 EXE = HERE / "build" / "windows" / "x64" / "runner" / "Release" / "universal_ble_hil.exe"
-SCENARIOS = ("connected", "connect", "subscribe")
+SCENARIOS = ("connected", "connect", "subscribe", "read", "scan", "advertise",
+             "everything")
 # The #375 fix bounds connection cleanup at 3 s; allow for process teardown.
 MAX_EXIT_SECONDS = 5.0
 
