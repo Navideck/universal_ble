@@ -104,6 +104,8 @@ fire_and_forget UniversalBlePlugin::GattRequestAsync(
       safe_reply(request.context, result, to_bytevc(done.Value()));
     }
   } catch (const PluginGone &) {
+    // The plugin is being destroyed: Dart is gone, so there is nothing
+    // to reply or report to.
   } catch (...) {
     auto error = GattFailure(connection, link, request.activity);
     UniversalBleLogger::LogError(std::string(request.tag) + "_FAILED <- " +
@@ -347,6 +349,8 @@ fire_and_forget UniversalBlePlugin::RefreshSubscriptionsAsync(
       keys = std::move(failed);
     }
   } catch (const PluginGone &) {
+    // The plugin is being destroyed: Dart is gone, so there is nothing
+    // to reply or report to.
   } catch (...) {
     LogCurrentException("RefreshSubscriptionsAsync");
   }
@@ -402,6 +406,8 @@ fire_and_forget UniversalBlePlugin::DiscoverServicesAsync(
                             std::chrono::milliseconds(250 * (pass + 1))));
     }
   } catch (const PluginGone &) {
+    // The plugin is being destroyed: Dart is gone, so there is nothing
+    // to reply or report to.
   } catch (...) {
     safe_reply("DiscoverServices", result,
                GattFailure(connection, link, "discovery"));

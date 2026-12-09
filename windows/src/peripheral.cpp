@@ -61,9 +61,11 @@ fire_and_forget UniversalBlePlugin::LoadPeripheralSupportAsync() {
     if (adapter) {
       peripheral_role_supported_ = adapter.IsPeripheralRoleSupported();
     }
+  } catch (const PluginGone &) {
+    // The plugin is being destroyed; nothing is left to update.
   } catch (...) {
-    // The state stays unknown and is treated as supported. PluginGone ends
-    // up here too, and touches nothing.
+    // The state stays unknown and is treated as supported.
+    LogCurrentException("IsPeripheralRoleSupported");
   }
 }
 
@@ -72,10 +74,7 @@ std::optional<FlutterError> UniversalBlePlugin::StopAdvertising() {
   DisposeAdvertisementPublisher();
   peripheral_advertising_targets_lc_.clear();
   for (const auto &[key, provider] : peripheral_service_provider_map_) {
-    try {
-      provider->obj.StopAdvertising();
-    } catch (...) {
-    }
+    Attempt("StopAdvertising", [&] { provider->obj.StopAdvertising(); });
   }
   PostPeripheralReport([](UniversalBlePeripheralCallback *channel) {
     channel->OnAdvertisingStateChange(PeripheralAdvertisingState::kIdle,
@@ -164,6 +163,8 @@ ErrorOr<flutter::EncodableList> UniversalBlePlugin::GetSubscribedClients(
           ParsePeripheralBluetoothClientId(client.Session().DeviceId().Id())));
     }
   } catch (...) {
+    // A partial list would read as the complete one.
+    return CurrentExceptionAsFlutterError();
   }
   return out;
 }
@@ -195,6 +196,8 @@ ErrorOr<std::optional<int64_t>> UniversalBlePlugin::GetMaximumNotifyLength(
           return std::optional<int64_t>(std::max<int64_t>(0, pdu_size - 3));
         }
       } catch (...) {
+        // The client may still be found on another characteristic.
+        LogCurrentException("GetMaximumNotifyLength");
       }
     }
   }
@@ -233,11 +236,9 @@ std::optional<FlutterError> UniversalBlePlugin::StartAdvertising(
       // Windows reserves local names and service UUID AD types for the system.
       DisposeAdvertisementPublisher();
       for (const auto &[_, provider] : peripheral_service_provider_map_) {
-        try {
-          if (provider != nullptr)
-            provider->obj.StopAdvertising();
-        } catch (...) {
-        }
+        if (provider != nullptr)
+          Attempt("StartAdvertising: stop service advertising",
+                  [&] { provider->obj.StopAdvertising(); });
       }
       peripheral_advertising_targets_lc_.clear();
       BluetoothLEAdvertisement advertisement;
@@ -335,14 +336,10 @@ void UniversalBlePlugin::DisposeAdvertisementPublisher() {
     return;
   auto publisher = advertisement_publisher_;
   advertisement_publisher_ = nullptr;
-  try {
+  Attempt("DisposeAdvertisementPublisher: StatusChanged", [&] {
     publisher.StatusChanged(advertisement_publisher_status_token_);
-  } catch (...) {
-  }
-  try {
-    publisher.Stop();
-  } catch (...) {
-  }
+  });
+  Attempt("DisposeAdvertisementPublisher: Stop", [&] { publisher.Stop(); });
 }
 
 void UniversalBlePlugin::UpdateCharacteristic(
@@ -438,6 +435,7 @@ void UniversalBlePlugin::LogPeripheralNotificationResult(
         } catch (const hresult_error &err) {
           details += " msg=" + to_string(err.message());
         } catch (...) {
+          // Only the message is lost; the HRESULT above is still reported.
         }
       }
     } else {
@@ -692,7 +690,8 @@ fire_and_forget UniversalBlePlugin::PeripheralSubscribedClientsChanged(
         } catch (const PluginGone &) {
           co_return;
         } catch (...) {
-          // The name is optional.
+          // The name is optional; the client is reported without it.
+          LogCurrentException("PeripheralSubscribedClientsChanged: name");
         }
         PostPeripheralReport(
             [device_id, characteristic_id,
@@ -734,6 +733,8 @@ fire_and_forget UniversalBlePlugin::PeripheralSubscribedClientsChanged(
       }
     }
   } catch (const PluginGone &) {
+    // The plugin is being destroyed: Dart is gone, so there is nothing
+    // to reply or report to.
   } catch (...) {
     LogCurrentException("PeripheralSubscribedClientsChanged");
   }
@@ -902,29 +903,29 @@ void UniversalBlePlugin::DisposePeripheralServiceProvider(
   if (service_provider_object == nullptr) {
     return;
   }
-  try {
-    if (service_provider_object->obj.AdvertisementStatus() ==
+  auto &provider = service_provider_object->obj;
+  Attempt("DisposePeripheralServiceProvider: StopAdvertising", [&] {
+    if (provider.AdvertisementStatus() ==
         GattServiceProviderAdvertisementStatus::Started) {
-      service_provider_object->obj.StopAdvertising();
+      provider.StopAdvertising();
     }
-  } catch (...) {
-  }
-  try {
-    service_provider_object->obj.AdvertisementStatusChanged(
+  });
+  Attempt("DisposePeripheralServiceProvider: AdvertisementStatusChanged", [&] {
+    provider.AdvertisementStatusChanged(
         service_provider_object->advertisement_status_changed_token);
-  } catch (...) {
-  }
-  for (const auto &[_, characteristic_object] :
+  });
+  // Each handler is removed on its own, so one failure leaves no other behind.
+  for (const auto &[_, characteristic] :
        service_provider_object->characteristics) {
-    try {
-      characteristic_object->obj.ReadRequested(
-          characteristic_object->read_requested_token);
-      characteristic_object->obj.WriteRequested(
-          characteristic_object->write_requested_token);
-      characteristic_object->obj.SubscribedClientsChanged(
-          characteristic_object->subscribed_clients_changed_token);
-    } catch (...) {
-    }
+    auto &obj = characteristic->obj;
+    Attempt("DisposePeripheralServiceProvider: ReadRequested",
+            [&] { obj.ReadRequested(characteristic->read_requested_token); });
+    Attempt("DisposePeripheralServiceProvider: WriteRequested",
+            [&] { obj.WriteRequested(characteristic->write_requested_token); });
+    Attempt("DisposePeripheralServiceProvider: SubscribedClientsChanged", [&] {
+      obj.SubscribedClientsChanged(
+          characteristic->subscribed_clients_changed_token);
+    });
   }
 }
 

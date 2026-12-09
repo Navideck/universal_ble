@@ -140,6 +140,8 @@ ErrorOr<bool> UniversalBlePlugin::IsScanning() {
       return bluetooth_le_watcher_.Status() ==
              BluetoothLEAdvertisementWatcherStatus::Started;
     } catch (...) {
+      // A watcher whose status cannot be read is not delivering results.
+      LogCurrentException("IsScanning");
     }
   }
   return false;
@@ -337,6 +339,8 @@ fire_and_forget UniversalBlePlugin::ReportHeldScanResultAsync(
       it->second.result.set_name(name);
     ReportScanResultLocked(it->second.result);
   } catch (const PluginGone &) {
+    // The plugin is being destroyed: Dart is gone, so there is nothing
+    // to reply or report to.
   } catch (...) {
     LogCurrentException("ReportHeldScanResult");
   }

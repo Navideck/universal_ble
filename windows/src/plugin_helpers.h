@@ -33,18 +33,21 @@ void safe_reply(std::string_view context, const Reply &reply,
           std::string(context) + " reply hresult_error hr=" +
           std::to_string(err.code()) + " msg=" + to_string(err.message()));
     } catch (...) {
+      // Logging failed too; nothing is left to report with.
     }
   } catch (const std::exception &err) {
     try {
       UniversalBleLogger::LogError(std::string(context) +
                                    " reply std::exception: " + err.what());
     } catch (...) {
+      // Logging failed too; nothing is left to report with.
     }
   } catch (...) {
     try {
       UniversalBleLogger::LogError(std::string(context) +
                                    " reply unknown exception");
     } catch (...) {
+      // Logging failed too; nothing is left to report with.
     }
   }
 }

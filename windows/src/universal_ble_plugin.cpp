@@ -149,6 +149,8 @@ fire_and_forget UniversalBlePlugin::SetRadioStateAsync(
     }
     safe_reply(context, result, true);
   } catch (const PluginGone &) {
+    // The plugin is being destroyed: Dart is gone, so there is nothing
+    // to reply or report to.
   } catch (...) {
     safe_reply(context, result, CurrentExceptionAsFlutterError());
   }
@@ -417,6 +419,8 @@ fire_and_forget UniversalBlePlugin::PairAsync(
                                      SuccessCallback, ErrorCallback);
         });
   } catch (const PluginGone &) {
+    // The plugin is being destroyed: Dart is gone, so there is nothing
+    // to reply or report to.
   } catch (const FlutterError &error) {
     // An invalid deviceId.
     if (!replied)
@@ -536,6 +540,7 @@ fire_and_forget UniversalBlePlugin::GetSystemDevicesAsync(
         }
       } catch (...) {
         // A device that cannot be opened or queried is left out.
+        LogCurrentException("GetSystemDevices: device");
       }
     }
     reply(std::move(results));
