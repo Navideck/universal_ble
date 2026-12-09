@@ -55,6 +55,8 @@ struct ScanRecord {
   // Heard in a connectable packet; a scan response does not say.
   bool heard_connectable = false;
   ScanResponseWait wait = ScanResponseWait::kNone;
+  // Whether the name Windows keeps for the device was asked for this scan.
+  bool name_lookup_started = false;
 };
 
 // A paired device, as the scan's paired-device watcher reports it.
@@ -463,6 +465,8 @@ private:
   static void MergeScanPacket(ScanRecord &record,
                               const UniversalBleScanResult &packet,
                               bool is_scan_response);
+  fire_and_forget LookUpDeviceNameAsync(std::string device_id,
+                                        uint64_t scan_generation);
   fire_and_forget ReportHeldScanResultAsync(std::string device_id,
                                             uint64_t scan_generation);
   void BluetoothLeWatcherReceived(

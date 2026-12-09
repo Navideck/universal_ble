@@ -9,6 +9,14 @@
 
 namespace universal_ble {
 
+namespace {
+
+bool HasName(const UniversalBleScanResult &result) {
+  return result.name() != nullptr && !result.name()->empty();
+}
+
+}  // namespace
+
 std::optional<FlutterError> UniversalBlePlugin::StartScan(
     const UniversalScanFilter *filter,
     const UniversalScanConfig * /*config*/) {
@@ -177,6 +185,13 @@ void UniversalBlePlugin::PushScanResultLocked(
     record.result.set_connectable(static_cast<const bool *>(nullptr));
   }
 
+  // A device that advertises no name gets the one Windows keeps for it, as
+  // Android and Apple report theirs.
+  if (!HasName(record.result) && !record.name_lookup_started) {
+    record.name_lookup_started = true;
+    LookUpDeviceNameAsync(device_id, scan_generation_);
+  }
+
   const auto step = NextScanResponseWait(record.wait, is_scan_response,
                                          expects_scan_response);
   record.wait = step.state;
@@ -278,19 +293,44 @@ void UniversalBlePlugin::ReportScanResultLocked(
   }
 }
 
-// Reports a held advertisement whose scan response did not come in time.
-//
-// Windows can go seconds without handing the watcher a device's scan
-// response, so a result still without a name takes the one Windows keeps
-// for the device from the scan responses it did see. Creating the
-// BluetoothLEDevice reads Windows' own record and starts no inquiry, so it
-// usually answers at once. The hold ends at the deadline all the same: if
-// the lookup is slow, the device's next packet is reported meanwhile.
-//
-// The result is reported after the lookup, not at the deadline: reporting
-// at the deadline was tried, and the HIL test "discovers the named
-// peripheral" then saw the device with no name. That peripheral sends its
-// name only in its scan response, which Windows had not yet handed over.
+// Gives a device that advertises no name the name Windows keeps for it, from
+// a past connection or an earlier scan response, the way Android
+// (BluetoothDevice.getName) and Apple (CBPeripheral.name) fall back. Creating
+// the BluetoothLEDevice reads Windows' own record and starts no inquiry, so
+// it usually answers at once. The device is reported again with the name,
+// unless its first advertisement is still held: that report carries it.
+fire_and_forget UniversalBlePlugin::LookUpDeviceNameAsync(
+    std::string device_id, const uint64_t scan_generation) {
+  ScopedLease plugin(callback_operations_);
+  if (!plugin.Acquire())
+    co_return;
+  try {
+    const auto device = co_await Unleased(
+        plugin,
+        BluetoothLEDevice::FromBluetoothAddressAsync(str_to_mac_address(device_id)));
+    const auto name = device ? to_string(device.Name()) : std::string();
+    if (name.empty())
+      co_return;
+    std::lock_guard lock(scan_mutex_);
+    if (scan_generation != scan_generation_)
+      co_return;
+    const auto it = scan_records_.find(device_id);
+    // A name a packet brought meanwhile wins.
+    if (it == scan_records_.end() || HasName(it->second.result))
+      co_return;
+    it->second.result.set_name(name);
+    if (it->second.wait != ScanResponseWait::kHeld)
+      ReportScanResultLocked(it->second.result);
+  } catch (const PluginGone &) {
+    // The plugin is being destroyed: Dart is gone, so there is nothing
+    // to reply or report to.
+  } catch (...) {
+    LogCurrentException("LookUpDeviceName");
+  }
+}
+
+// Reports a held advertisement whose scan response did not come in time, with
+// what the scan has of the device so far.
 fire_and_forget UniversalBlePlugin::ReportHeldScanResultAsync(
     std::string device_id, const uint64_t scan_generation) {
   constexpr auto kScanResponseWait = std::chrono::milliseconds(500);
@@ -299,44 +339,14 @@ fire_and_forget UniversalBlePlugin::ReportHeldScanResultAsync(
     co_return;
   try {
     co_await Unleased(plugin, winrt::resume_after(kScanResponseWait));
-    const auto has_name = [](const ScanRecord &record) {
-      const auto *name = record.result.name();
-      return name != nullptr && !name->empty();
-    };
-    {
-      std::lock_guard lock(scan_mutex_);
-      if (scan_generation != scan_generation_)
-        co_return;
-      const auto it = scan_records_.find(device_id);
-      if (it == scan_records_.end() ||
-          it->second.wait != ScanResponseWait::kHeld)
-        co_return;
-      it->second.wait = ScanResponseWait::kDone;
-      if (has_name(it->second)) {
-        ReportScanResultLocked(it->second.result);
-        co_return;
-      }
-    }
-    std::string name;
-    try {
-      const auto device = co_await Unleased(
-          plugin, BluetoothLEDevice::FromBluetoothAddressAsync(
-                      str_to_mac_address(device_id)));
-      if (device)
-        name = to_string(device.Name());
-    } catch (const hresult_error &) {
-      LogCurrentException("ReportHeldScanResult name");
-    }
     std::lock_guard lock(scan_mutex_);
     if (scan_generation != scan_generation_)
       co_return;
     const auto it = scan_records_.find(device_id);
-    if (it == scan_records_.end())
+    if (it == scan_records_.end() ||
+        it->second.wait != ScanResponseWait::kHeld)
       co_return;
-    // Kept for the device's later results too. A name a packet brought
-    // meanwhile wins.
-    if (!name.empty() && !has_name(it->second))
-      it->second.result.set_name(name);
+    it->second.wait = ScanResponseWait::kDone;
     ReportScanResultLocked(it->second.result);
   } catch (const PluginGone &) {
     // The plugin is being destroyed: Dart is gone, so there is nothing
