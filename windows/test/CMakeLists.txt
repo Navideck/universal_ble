@@ -59,13 +59,14 @@ universal_ble_test(notification_failure_log_test notification_failure_log_test.c
 # Platform-agnostic so it runs on every host.
 universal_ble_test(device_address_test device_address_test.cpp)
 
-# The per-address gate that makes a reconnect wait for the previous close.
-universal_ble_test(address_cleanup_gate_test address_cleanup_gate_test.cpp)
-
-# The per-device chain that issues GATT requests in call order.
-universal_ble_test(issue_order_test issue_order_test.cpp)
-
 if(WIN32)
+  # The per-address gate that makes a reconnect wait for the previous close.
+  # It and the request order below are built on Windows events.
+  universal_ble_test(address_cleanup_gate_test address_cleanup_gate_test.cpp)
+
+  # The per-device chain that issues GATT requests in call order.
+  universal_ble_test(issue_order_test issue_order_test.cpp)
+
   universal_ble_test(cleanup_drain_test cleanup_drain_test.cpp)
   target_link_libraries(cleanup_drain_test PRIVATE windowsapp)
   set_tests_properties(cleanup_drain_test PROPERTIES TIMEOUT 10)
