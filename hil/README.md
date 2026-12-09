@@ -9,15 +9,21 @@ repository. Test commands go over BLE. USB serial is only used for Zephyr logs.
 
 ## 1. Current coverage
 
-The Windows suite contains 86 implemented hardware tests:
+The Windows suite contains 118 implemented hardware tests:
 
 - 26 baseline tests for ordinary BLE behavior;
-- 60 fault injection tests for hostile peripheral behavior, timing, and
-  lifecycle races.
+- 70 fault injection tests for hostile peripheral behavior, advertising
+  changes, timing, and lifecycle races;
+- 22 Windows tests for request order, autoConnect, the GATT query limit,
+  bonding and the radio.
 
-The fixture requires contract revision 2 (v2, following the original v1). Of the 30 indication, MTU/resource,
-pairing, and timing scenarios, 19 are implemented and 11 have explicit
-unattended/API limitation reasons. Those skips are not counted as coverage.
+`close_hil_test.py` also closes the app in seven states (connected, connecting,
+subscribing, reading, scanning, advertising, and all of them at once) and
+checks that it exits promptly with code 0.
+
+The fixture requires contract revision 2 (v2, following the original v1).
+Scenarios that need firmware or API support that does not exist are skipped,
+each with its reason, and are not counted as coverage.
 
 [`COVERAGE.md`](COVERAGE.md) lists every implemented test, what it does, and
 the bugs it is meant to catch.

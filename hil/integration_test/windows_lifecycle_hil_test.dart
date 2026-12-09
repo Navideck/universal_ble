@@ -316,6 +316,50 @@ void main() {
       timeout: const Timeout(Duration(minutes: 1)),
       skip: defaultTargetPlatform != TargetPlatform.windows,
     );
+
+    testWidgets(
+      '[WIN-LIFE-011] connect() gives up on a service query the device does '
+      'not answer, instead of waiting for it',
+      (_) async {
+        // The fixture holds its answer to the service query connect() makes.
+        // One ATT request is outstanding at a time, so the retries queue
+        // behind it: each of the three tries runs into the 5 s query limit,
+        // and connect() fails at about 16 s. Without the limit it would
+        // succeed when the fixture answers, at 20 s.
+        const held = Duration(seconds: 20);
+        await peripheral.armDiscoveryFault(delay: held);
+        await UniversalBle.disconnect(peripheral.deviceId);
+        await _waitDisconnected(peripheral);
+
+        final watch = Stopwatch()..start();
+        Object? error;
+        try {
+          await UniversalBle.connect(peripheral.deviceId,
+              timeout: const Duration(minutes: 1));
+        } catch (caught) {
+          error = caught;
+        }
+        watch.stop();
+        debugPrint('WIN-LIFE-011: connect ended after ${watch.elapsed}: '
+            '${error ?? 'connected'}');
+        expect(error, isA<UniversalBleException>(),
+            reason: 'connect() waited for the held answer');
+        expect(watch.elapsed, lessThan(held - const Duration(seconds: 1)));
+        expect(watch.elapsed, greaterThanOrEqualTo(const Duration(seconds: 14)),
+            reason: 'every try should run into the limit');
+
+        // Let the fixture answer and Windows drop the failed link.
+        await Future<void>.delayed(
+            held - watch.elapsed + const Duration(seconds: 2));
+        await peripheral.reconnect();
+        expect((await peripheral.readTelemetry()).discoveryFaultsTriggered, 1,
+            reason: 'the held query reached the fixture');
+        expect(utf8.decode(await peripheral.read(HilUuid.read)),
+            'HIL-READ-V1');
+      },
+      timeout: const Timeout(Duration(minutes: 2)),
+      skip: defaultTargetPlatform != TargetPlatform.windows,
+    );
   });
 }
 

@@ -35,29 +35,226 @@ void main() {
     });
 
     group('advertising and scanning', () {
-      _pending(
+      testWidgets(
         '[FIT-ADV-001] discovers a peripheral that starts advertising after the scan begins',
+        (_) async {
+          const pause = Duration(seconds: 4);
+          final clock = Stopwatch()..start();
+          await peripheral.pauseAdvertising(pause);
+          await _leaveForScan(peripheral);
+          final seen = await _scanFixture(peripheral, clock,
+              until: pause + const Duration(seconds: 6));
+
+          expect(seen, isNotEmpty, reason: 'found once it advertised again');
+          expect(seen.first.at, greaterThan(pause - _scanSlack),
+              reason: 'nothing reported while the fixture was silent');
+        },
+        timeout: const Timeout(Duration(minutes: 1)),
       );
-      _pending(
+      testWidgets(
         '[FIT-ADV-002] stops scanning cleanly when advertising disappears during a scan',
+        (_) async {
+          final clock = Stopwatch()..start();
+          await peripheral.pauseAdvertising(_gap, after: _gapStart);
+          await _leaveForScan(peripheral);
+          // Stop inside the gap, while nothing is arriving.
+          final seen = await _scanFixture(peripheral, clock,
+              until: _gapStart + _gap ~/ 2);
+
+          expect(seen.where((result) => result.at < _gapStart), isNotEmpty);
+          expect(seen.where((result) => result.at > _gapStart + _scanSlack),
+              isEmpty,
+              reason: 'nothing reported after the fixture went silent');
+          expect(await UniversalBle.isScanning(), isFalse);
+        },
+        timeout: const Timeout(Duration(minutes: 1)),
       );
-      _pending(
+      testWidgets(
         '[FIT-ADV-003] rediscovers the peripheral after advertising stops and restarts',
+        (_) async {
+          final clock = Stopwatch()..start();
+          await peripheral.pauseAdvertising(_gap, after: _gapStart);
+          await _leaveForScan(peripheral);
+          final seen = await _scanFixture(peripheral, clock,
+              until: _gapStart + _gap + const Duration(seconds: 4));
+
+          _expectGap(seen, _gapStart, _gap);
+        },
+        timeout: const Timeout(Duration(minutes: 1)),
       );
-      _pending(
+      testWidgets(
         '[FIT-ADV-004] reports changed manufacturer data after an advertising restart',
+        (_) async {
+          const extra = [0xa1, 0xb2, 0xc3, 0xd4];
+          await _leaveForScan(peripheral);
+          final before = await _scanFixture(peripheral, Stopwatch()..start(),
+              until: _shortScan);
+          expect(before, isNotEmpty);
+          expect(_fixturePayload(before.last.device),
+              HilAdvertising.payloadPrefix);
+
+          await peripheral.reconnect();
+          await peripheral.setAdvertisingProfile(0, extra: extra);
+          await _leaveForScan(peripheral);
+          final after = await _scanFixture(peripheral, Stopwatch()..start(),
+              until: _shortScan);
+
+          expect(after, isNotEmpty);
+          // A new scan starts from what this one receives, not the last one.
+          for (final result in after) {
+            expect(_fixturePayload(result.device),
+                [...HilAdvertising.payloadPrefix, ...extra]);
+          }
+        },
+        timeout: const Timeout(Duration(minutes: 1)),
       );
-      _pending(
+      testWidgets(
         '[FIT-ADV-005] reports a changed local name after an advertising restart',
+        (_) async {
+          await peripheral.setAdvertisingProfile(HilAdvertising.otherName);
+          await _leaveForScan(peripheral);
+          final seen = await _scanFixture(peripheral, Stopwatch()..start(),
+              until: _shortScan,
+              filter: ScanFilter(
+                  withNamePrefix: const [HilAdvertising.alternateName]));
+
+          expect(seen, isNotEmpty,
+              reason: 'the name filter matches the advertised name');
+          final named = seen.where((result) => _hasName(result.device));
+          expect(named, isNotEmpty);
+          for (final result in named) {
+            expect(result.device.name, HilAdvertising.alternateName);
+          }
+        },
+        timeout: const Timeout(Duration(minutes: 1)),
       );
-      _pending(
+      testWidgets(
         '[FIT-ADV-006] filters out an advertising profile with a nonmatching service UUID',
+        (_) async {
+          await peripheral.setAdvertisingProfile(HilAdvertising.otherService);
+          await _leaveForScan(peripheral);
+          final filtered = await _scanFixture(peripheral, Stopwatch()..start(),
+              until: _shortScan,
+              filter: ScanFilter(withServices: const [HilUuid.service]));
+          final unfiltered = await _scanFixture(
+              peripheral, Stopwatch()..start(),
+              until: _shortScan);
+
+          expect(filtered, isEmpty);
+          expect(unfiltered, isNotEmpty, reason: 'the fixture was advertising');
+          expect(
+              unfiltered.last.device.services,
+              allOf(anyElement(_matchesUuid(HilAdvertising.alternateService)),
+                  isNot(anyElement(_matchesUuid(HilUuid.service)))));
+        },
+        timeout: const Timeout(Duration(minutes: 1)),
       );
-      _pending(
+      testWidgets(
         '[FIT-ADV-007] accepts the fixture after it restores the matching service UUID',
+        (_) async {
+          final filter = ScanFilter(withServices: const [HilUuid.service]);
+          await peripheral.setAdvertisingProfile(HilAdvertising.otherService);
+          await _leaveForScan(peripheral);
+          expect(
+              await _scanFixture(peripheral, Stopwatch()..start(),
+                  until: _shortScan, filter: filter),
+              isEmpty);
+
+          await peripheral.reconnect();
+          await peripheral.setAdvertisingProfile(0);
+          await _leaveForScan(peripheral);
+          final seen = await _scanFixture(peripheral, Stopwatch()..start(),
+              until: _shortScan, filter: filter);
+
+          expect(seen, isNotEmpty);
+          expect(seen.last.device.services,
+              anyElement(_matchesUuid(HilUuid.service)));
+        },
+        timeout: const Timeout(Duration(minutes: 1)),
       );
-      _pending(
+      testWidgets(
         '[FIT-ADV-008] tolerates repeated advertising start and stop cycles',
+        (_) async {
+          const gapStart = _gapStart;
+          const gap = Duration(milliseconds: 1500);
+          for (var round = 0; round < 3; round++) {
+            if (round > 0) await peripheral.reconnect();
+            final clock = Stopwatch()..start();
+            await peripheral.pauseAdvertising(gap, after: gapStart);
+            await _leaveForScan(peripheral);
+            final seen = await _scanFixture(peripheral, clock,
+                until: gapStart + gap + const Duration(seconds: 5));
+            _expectGap(seen, gapStart, gap, reason: 'round ${round + 1}');
+            expect(await UniversalBle.isScanning(), isFalse);
+          }
+        },
+        timeout: const Timeout(Duration(minutes: 2)),
+      );
+      testWidgets(
+        '[FIT-ADV-009] reports advertising data that changes during a scan, '
+        'merged with the scan response',
+        (_) async {
+          await peripheral.setAdvertisingProfile(HilAdvertising.counter);
+          await _leaveForScan(peripheral);
+          final seen = await _scanFixture(peripheral, Stopwatch()..start(),
+              until: const Duration(seconds: 8));
+
+          // The fixture raises the counter every 200 ms. Windows reports a
+          // device about once a second, whatever its advertising interval.
+          final counters = [
+            for (final result in seen)
+              _counter(_fixturePayload(result.device)),
+          ];
+          debugPrint('FIT-ADV-009: ${seen.length} results, counters '
+              '${counters.toSet().length} distinct');
+          expect(counters.toSet().length, greaterThanOrEqualTo(4),
+              reason: 'a changed advertisement is reported');
+          for (var i = 1; i < counters.length; i++) {
+            expect(counters[i], greaterThanOrEqualTo(counters[i - 1]),
+                reason: 'an older advertisement replaced a newer one');
+          }
+          // The name comes only in the scan response; once known, every
+          // later advertisement is reported with it.
+          final firstNamed =
+              seen.indexWhere((result) => _hasName(result.device));
+          expect(firstNamed, isNot(-1));
+          for (final result in seen.skip(firstNamed)) {
+            expect(result.device.name, HilPeripheral.deviceName);
+          }
+        },
+        timeout: const Timeout(Duration(minutes: 1)),
+      );
+      testWidgets(
+        '[FIT-ADV-010] reports the name Windows keeps for a device that '
+        'advertises none',
+        (_) async {
+          // The host has connected to the fixture, so Windows knows its name.
+          // As on Android and Apple, a device advertising no name is reported
+          // with that name, and a name filter matches it by that name.
+          await peripheral.setAdvertisingProfile(HilAdvertising.noName);
+          await _leaveForScan(peripheral);
+          final seen = await _scanFixture(peripheral, Stopwatch()..start(),
+              until: _shortScan);
+          final byName = await _scanFixture(peripheral, Stopwatch()..start(),
+              until: _shortScan,
+              filter: ScanFilter(
+                  withNamePrefix: const [HilPeripheral.deviceName]));
+
+          expect(seen, isNotEmpty, reason: 'the fixture was advertising');
+          final named = seen.where((result) => _hasName(result.device));
+          expect(named, isNotEmpty, reason: 'the kept name is reported');
+          for (final result in named) {
+            expect(result.device.name, HilPeripheral.deviceName);
+          }
+          // Once known, the name stays on every later result.
+          final firstNamed =
+              seen.indexWhere((result) => _hasName(result.device));
+          expect(seen.skip(firstNamed).every((r) => _hasName(r.device)),
+              isTrue);
+          expect(byName, isNotEmpty, reason: 'the name filter matches it');
+        },
+        timeout: const Timeout(Duration(minutes: 1)),
+        skip: defaultTargetPlatform != TargetPlatform.windows,
       );
     });
 
@@ -1696,6 +1893,85 @@ Future<void> _requestDisconnectAndWait(
     rethrow;
   }
 }
+
+/// When a delayed advertising pause starts in FIT-ADV-002/003, and how long
+/// it lasts. The start leaves time for the disconnect and the first results.
+const _gapStart = Duration(seconds: 5);
+const _gap = Duration(seconds: 4);
+
+/// How far a result's arrival may trail the advertisement it reports. Windows
+/// reports a device about once a second, so the windows that must see a
+/// result last several seconds.
+const _scanSlack = Duration(milliseconds: 500);
+const _shortScan = Duration(seconds: 5);
+
+typedef _ScanResult = ({Duration at, BleDevice device});
+
+/// The fixture advertises only without a connection. A peripheral-initiated
+/// disconnect drops the link at once; Windows can keep it for a while after
+/// the host's own disconnect.
+Future<void> _leaveForScan(HilPeripheral peripheral) async {
+  await peripheral.requestDisconnect(const Duration(milliseconds: 100));
+  await _waitUntil(() async =>
+      await UniversalBle.getConnectionState(peripheral.deviceId) ==
+      BleConnectionState.disconnected);
+}
+
+/// Scans until [until] on [clock] and returns each result for the fixture,
+/// matched by device ID so a changed name or service still counts, with the
+/// [clock] time it arrived.
+Future<List<_ScanResult>> _scanFixture(
+  HilPeripheral peripheral,
+  Stopwatch clock, {
+  required Duration until,
+  ScanFilter? filter,
+}) async {
+  final id = UniversalBle.canonicalDeviceId(peripheral.deviceId);
+  final seen = <_ScanResult>[];
+  final subscription = UniversalBle.scanStream.listen((device) {
+    if (UniversalBle.canonicalDeviceId(device.deviceId) == id) {
+      seen.add((at: clock.elapsed, device: device));
+    }
+  });
+  try {
+    await UniversalBle.startScan(scanFilter: filter);
+    final remaining = until - clock.elapsed;
+    if (remaining > Duration.zero) await Future<void>.delayed(remaining);
+  } finally {
+    await UniversalBle.stopScan();
+    await subscription.cancel();
+  }
+  return seen;
+}
+
+/// Results arrive before the pause and after it, and none during it.
+void _expectGap(List<_ScanResult> seen, Duration start, Duration gap,
+    {String? reason}) {
+  final end = start + gap;
+  expect(seen.where((result) => result.at < start), isNotEmpty,
+      reason: reason);
+  expect(
+      seen.where((result) =>
+          result.at > start + _scanSlack && result.at < end - _scanSlack),
+      isEmpty,
+      reason: '${reason ?? ''} nothing reported while the fixture was silent');
+  expect(seen.where((result) => result.at > end), isNotEmpty,
+      reason: '${reason ?? ''} found again once it advertised');
+}
+
+/// The fixture's manufacturer data payload, after its company ID.
+List<int> _fixturePayload(BleDevice device) => device.manufacturerDataList
+    .firstWhere((data) => data.companyId == HilAdvertising.companyId)
+    .payload
+    .toList();
+
+bool _hasName(BleDevice device) => device.name?.isNotEmpty ?? false;
+
+int _counter(List<int> payload) =>
+    payload[payload.length - 2] | payload[payload.length - 1] << 8;
+
+Matcher _matchesUuid(String uuid) => predicate<String>(
+    (candidate) => BleUuidParser.compareStrings(candidate, uuid), uuid);
 
 Future<void> _waitUntil(
   Future<bool> Function() condition, {

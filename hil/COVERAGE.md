@@ -1,8 +1,10 @@
 # Hardware-in-the-loop coverage
 
-The Windows HIL suite implements 86 tests against a physical nRF52 peripheral:
-26 baseline tests and 60 fault injection tests (FIT). Skipped scenarios are not
-included in these counts. Firmware contract revision 2 (v2) is required.
+The Windows HIL suite implements 118 tests against a physical nRF52
+peripheral: 26 baseline tests, 70 fault injection tests (FIT), and 22 Windows
+tests. A separate close test exits the app in seven states. Skipped scenarios
+are not included in these counts. Firmware contract revision 2 (v2) is
+required.
 
 The calls start at the public Dart API and go through the operation queue,
 Pigeon channel, Windows C++ plugin, WinRT, Windows Bluetooth stack, radio link,
@@ -169,16 +171,91 @@ can still lose the transport race to Windows. Either success or a BLE error is
 allowed; disconnection and clean recovery are required. Earlier points must
 fail because the fixture callback is still blocked.
 
-## 3. Explicit limitations and skips
+### 2.9. Advertising and scanning
+
+The fixture advertises only while no host is connected, so each test changes
+the advertisement while connected, has the fixture drop the link, and scans.
+Results are matched by device ID, so a changed name or service still counts.
+Windows reports a device about once a second whatever its advertising
+interval, so every window that must see a result lasts several seconds.
+
+| Test | What it does | What it catches |
+| ---- | ------------ | --------------- |
+| `FIT-ADV-001` | The fixture stays silent for 4 s after the scan starts, then is found | Results invented while a device is silent; a scan that misses a late device |
+| `FIT-ADV-002` | The fixture goes silent partway through a scan, which stops during the silence | Stale results after a device leaves; a stop that does not end the scan |
+| `FIT-ADV-003` | One scan sees the fixture, then a 4 s silence, then the fixture again | A device not reported again after it returns |
+| `FIT-ADV-004` | A second scan reports changed manufacturer data, in every result | Data merged from the previous scan |
+| `FIT-ADV-005` | A changed name is reported, and a name filter matches it | Stale names; a filter that tests the old name |
+| `FIT-ADV-006` | A service filter rejects the fixture advertising another service | Filters that let a nonmatching device through |
+| `FIT-ADV-007` | The same filter accepts the fixture once its service is back | Filter state kept between scans |
+| `FIT-ADV-008` | Three scans each see the fixture leave and return | State that breaks after repeated cycles |
+| `FIT-ADV-009` | Manufacturer data changes every 200 ms during one scan; changed values arrive in order, each with the name from the scan response | Dropped repeats, old data replacing new, a name lost between packets |
+| `FIT-ADV-010` | The fixture advertises no name; it is reported with the name Windows keeps from earlier connections, and a name filter matches it | A Windows result that differs from Android and Apple, or a name that comes and goes |
+
+## 3. Windows coverage
+
+These suites test behaviour specific to the Windows plugin.
+
+### 3.1. GATT requests (`windows_gatt`, 6 tests)
+
+| Test | What it does |
+| ---- | ------------ |
+| `WIN-GATT-001` | Reads, writes, subscribes and uses descriptors without discovering services first |
+| `WIN-GATT-002` | Keeps a subscription notifying across service changes |
+| `WIN-GATT-003` | Works after a reconnect without discovering again |
+| `WIN-GATT-004` | Runs concurrent operations on one service while a subscription is active |
+| `WIN-GATT-005` | Issues writes the app does not await in call order |
+| `WIN-GATT-006` | Issues a burst of unawaited writes to a characteristic not looked up yet, in call order |
+
+### 3.2. Connection lifecycle (`windows_lifecycle`, 11 tests)
+
+| Test | What it does |
+| ---- | ------------ |
+| `WIN-LIFE-001` | Connects to a device exposing a service Windows reserves (HID) |
+| `WIN-LIFE-002` | autoConnect waits for a device that is out of range |
+| `WIN-LIFE-003` | autoConnect re-establishes a lost link |
+| `WIN-LIFE-004` | `disconnect()` stops autoConnect |
+| `WIN-LIFE-005` | Disconnects promptly with live subscriptions |
+| `WIN-LIFE-006` | Reconnects promptly after the peripheral drops a subscribed link |
+| `WIN-LIFE-007` | `disconnect()` after a link loss stops autoConnect |
+| `WIN-LIFE-008` | A plain `connect()` replaces a timed-out autoConnect |
+| `WIN-LIFE-009` | `disconnect()` cancels a pending autoConnect |
+| `WIN-LIFE-010` | autoConnect keeps trying after a failed reconnect |
+| `WIN-LIFE-011` | The fixture holds its answer to the service query `connect()` makes for 20 s; `connect()` gives up at about 16 s, after three tries that each hit the 5 s query limit |
+
+### 3.3. Bonding (`windows_bonding`, 4 tests)
+
+| Test | What it does |
+| ---- | ------------ |
+| `WIN-BOND-001` | Pairing is reported and the link is encrypted |
+| `WIN-BOND-002` | Disconnect clears a bonded peer's subscription |
+| `WIN-BOND-003` | A bonded subscription survives a link the host could not close (control for WIN-BOND-002) |
+| `WIN-BOND-004` | A running scan reports the pairing state and its change, and unpair does not block the platform thread |
+
+### 3.4. Radio (`windows_radio`, 1 test)
+
+`WIN-RADIO-001` turns the radio off and back on and checks what availability
+reports. It turns off the machine's Bluetooth, so it runs only when asked for
+with `--dart-define=HIL_ALLOW_RADIO_OFF=true`.
+
+### 3.5. Closing the app (`close_hil_test.py`)
+
+Builds `lib/close_scenario.dart` once per state, closes the window, and
+requires the process to exit with code 0 within 5 s. The states are: connected,
+connecting to an absent device, subscribing while the fixture holds the CCC
+write, reading while it holds the response, scanning, advertising a GATT
+service, and all of these at once. A close with a GATT request still pending
+takes about 3.2 s, the limit the plugin gives connection cleanup.
+
+## 4. Explicit limitations and skips
 
 - MTU-001/002: Windows MTU queries read local metadata. There is no server-side
   MTU-query callback for the fixture to interrupt deterministically.
 - MTU-007: universal_ble does not expose raw Prepare Writes retained without an
   Execute Write. An ordinary long write does not prove prepare-queue exhaustion.
-- SMP-001..008: this fixture has no SMP/encrypted-attribute profile, persistent
-  bonds or passkey control. UniversalBle exposes pair/unpair, but its Windows
-  backend cannot drive consent and passkey prompts unattended. These remain
-  explicitly skipped, not implemented tests.
+- SMP-001..008: the fixture pairs with Just Works only, keeps bonds in RAM,
+  and has no encrypted attributes or passkey control. Pairing and bonds are
+  tested in `windows_bonding`; these SMP scenarios remain skipped.
 
 Reset clears counters and armed plans but preserves active subscriptions. It
 does not release indication parameters still owned by Zephyr. Software reboot
