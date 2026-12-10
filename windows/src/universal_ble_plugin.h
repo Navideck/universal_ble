@@ -72,6 +72,9 @@ struct Subscription {
   std::optional<event_token> token;
   // Nonzero while a CCCD write for this characteristic runs; names it.
   uint64_t operation = 0;
+  // A subscription refresh left this subscription to its CCCD write, which
+  // refreshes the subscriptions again once it settles.
+  bool refresh_deferred = false;
 };
 
 // Service and characteristic UUID, as the caller passed them.

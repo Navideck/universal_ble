@@ -266,8 +266,12 @@ void UniversalBlePlugin::RequestMtu(
 // reads the subscription's object and handler only once it is done. It is
 // not dropped, though, even when its characteristic is gone: the write owns
 // the entry until it settles, and would otherwise find it missing and report
-// a disconnect on a link that is up. The write refreshes the subscriptions
-// again once it is done (SetNotifiableAsync), which drops it then.
+// a disconnect on a link that is up. The refresh marks it instead
+// (Subscription::refresh_deferred), and the write refreshes the subscriptions
+// again once it settles (SetNotifiableAsync), which drops it then. The mark,
+// rather than the write's own count of service changes, tells the write: the
+// change that started this refresh may have come before the write took that
+// count.
 fire_and_forget UniversalBlePlugin::RefreshSubscriptionsAsync(
     std::weak_ptr<Connection> weak_connection) {
   constexpr int kRetries = 2;
@@ -343,6 +347,7 @@ fire_and_forget UniversalBlePlugin::RefreshSubscriptionsAsync(
           } else if (!added.has_value() && !lookup->absent) {
             failed.push_back(key);
           } else if (!added.has_value() && it->second.operation != 0) {
+            it->second.refresh_deferred = true;
             UniversalBleLogger::LogInfo(
                 "Leaving the subscription to " + key.second +
                 " to its CCCD write in flight; its characteristic is gone "
@@ -548,6 +553,8 @@ fire_and_forget UniversalBlePlugin::SetNotifiableAsync(
   GattCharacteristic gatt_characteristic{nullptr};
   std::optional<event_token> provisional_token;
   uint64_t operation = 0;
+  // A refresh left this operation's subscription to it; taken when it settles.
+  bool refresh_deferred = false;
   // Undoes a started operation: removes a handler installed for it, and
   // forgets a subscription that has no handler.
   const auto roll_back = [&]() noexcept {
@@ -564,6 +571,7 @@ fire_and_forget UniversalBlePlugin::SetNotifiableAsync(
       const auto it = subscriptions.find(key);
       if (it != subscriptions.end() && it->second.operation == operation) {
         it->second.operation = 0;
+        refresh_deferred = std::exchange(it->second.refresh_deferred, false);
         if (!it->second.token.has_value())
           subscriptions.erase(it);
       }
@@ -574,6 +582,8 @@ fire_and_forget UniversalBlePlugin::SetNotifiableAsync(
   // GattServicesChanged events seen when the request started. A change
   // while the CCCD write runs may have made its object, or the
   // subscription's, stale; the subscriptions are refreshed once it is done.
+  // They are also refreshed when a refresh left this subscription to the
+  // write, however early the change behind that refresh came.
   uint64_t services_changes = 0;
   const auto refresh_if_services_changed = [&]() noexcept {
     if (!connection)
@@ -582,7 +592,8 @@ fire_and_forget UniversalBlePlugin::SetNotifiableAsync(
     Attempt("SET_NOTIFY services changed", [&] {
       std::lock_guard lock(connections_mutex_);
       changed = !connection->closed.load() &&
-                connection->services_changes != services_changes;
+                (refresh_deferred ||
+                 connection->services_changes != services_changes);
     });
     if (changed)
       RefreshSubscriptionsAsync(connection);
@@ -693,6 +704,7 @@ fire_and_forget UniversalBlePlugin::SetNotifiableAsync(
           it->second.token = std::exchange(provisional_token, std::nullopt);
         }
         it->second.operation = 0;
+        refresh_deferred = std::exchange(it->second.refresh_deferred, false);
       }
       operation = 0;
     }
