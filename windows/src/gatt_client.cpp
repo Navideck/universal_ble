@@ -263,7 +263,11 @@ void UniversalBlePlugin::RequestMtu(
 // refresh that change started.
 //
 // A subscription with a CCCD write in flight is refreshed too: the write
-// reads the subscription's object and handler only once it is done.
+// reads the subscription's object and handler only once it is done. It is
+// not dropped, though, even when its characteristic is gone: the write owns
+// the entry until it settles, and would otherwise find it missing and report
+// a disconnect on a link that is up. The write refreshes the subscriptions
+// again once it is done (SetNotifiableAsync), which drops it then.
 fire_and_forget UniversalBlePlugin::RefreshSubscriptionsAsync(
     std::weak_ptr<Connection> weak_connection) {
   constexpr int kRetries = 2;
@@ -338,6 +342,11 @@ fire_and_forget UniversalBlePlugin::RefreshSubscriptionsAsync(
             stale_token = added;
           } else if (!added.has_value() && !lookup->absent) {
             failed.push_back(key);
+          } else if (!added.has_value() && it->second.operation != 0) {
+            UniversalBleLogger::LogInfo(
+                "Leaving the subscription to " + key.second +
+                " to its CCCD write in flight; its characteristic is gone "
+                "after a service change");
           } else if (!added.has_value()) {
             UniversalBleLogger::LogWarning(
                 "Dropping the subscription to " + key.second +
@@ -562,6 +571,23 @@ fire_and_forget UniversalBlePlugin::SetNotifiableAsync(
     operation = 0;
   };
 
+  // GattServicesChanged events seen when the request started. A change
+  // while the CCCD write runs may have made its object, or the
+  // subscription's, stale; the subscriptions are refreshed once it is done.
+  uint64_t services_changes = 0;
+  const auto refresh_if_services_changed = [&]() noexcept {
+    if (!connection)
+      return;
+    bool changed = false;
+    Attempt("SET_NOTIFY services changed", [&] {
+      std::lock_guard lock(connections_mutex_);
+      changed = !connection->closed.load() &&
+                connection->services_changes != services_changes;
+    });
+    if (changed)
+      RefreshSubscriptionsAsync(connection);
+  };
+
   IssueOrder::Turn turn;
   try {
     UniversalBleLogger::LogDebugWithTimestamp(
@@ -573,7 +599,6 @@ fire_and_forget UniversalBlePlugin::SetNotifiableAsync(
     turn = TakeIssueTurn(live);
     // Read before the characteristic is: a service change after this point
     // may have made the object stale, and is caught once the write is done.
-    uint64_t services_changes = 0;
     {
       std::lock_guard lock(connections_mutex_);
       services_changes = connection->services_changes;
@@ -646,7 +671,6 @@ fire_and_forget UniversalBlePlugin::SetNotifiableAsync(
 
     GattCharacteristic unsubscribed{nullptr};
     std::optional<event_token> unsubscribed_token;
-    bool services_changed = false;
     {
       std::lock_guard lock(connections_mutex_);
       auto &subscriptions = connection->objects.subscriptions;
@@ -669,7 +693,6 @@ fire_and_forget UniversalBlePlugin::SetNotifiableAsync(
           it->second.token = std::exchange(provisional_token, std::nullopt);
         }
         it->second.operation = 0;
-        services_changed = connection->services_changes != services_changes;
       }
       operation = 0;
     }
@@ -677,10 +700,7 @@ fire_and_forget UniversalBlePlugin::SetNotifiableAsync(
       unsubscribed.ValueChanged(unsubscribed_token.value());
       UniversalBleLogger::LogInfo("Unsubscribed " + characteristic);
     }
-    if (services_changed) {
-      // The subscription may hold an object from before the change.
-      RefreshSubscriptionsAsync(connection);
-    }
+    refresh_if_services_changed();
     safe_reply("SetNotifiable", result, std::nullopt);
   } catch (const PluginGone &) {
     // Shutdown closes every connection; only this frame's handler is left.
@@ -691,6 +711,9 @@ fire_and_forget UniversalBlePlugin::SetNotifiableAsync(
     UniversalBleLogger::LogError("SET_NOTIFY failed: " + error.message() +
                                  " <- " + target);
     roll_back();
+    // A refresh during the write left its subscription alone; this one
+    // settles it.
+    refresh_if_services_changed();
     safe_reply("SetNotifiable", result, std::move(error));
   }
 }

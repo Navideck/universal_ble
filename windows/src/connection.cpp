@@ -519,6 +519,16 @@ fire_and_forget UniversalBlePlugin::ConfirmLinkAsync(
           // The connected record this one replaced is gone, and its
           // subscriptions with it (StartConnect). After the event that
           // completes connect(), so that call reports the new link.
+          //
+          // Known tradeoff: listeners see this first "connected" while
+          // Dart still caches the old link's services, MTU and
+          // subscriptions, until the disconnect right after clears them.
+          // The three events are posted back to back, so a reply to a
+          // request made after connect() lands after that reset and
+          // caches the new link's state. Ordering the disconnect first
+          // needs connect() to complete on a signal of its own rather than
+          // on the first connection event, a Pigeon and Dart API change
+          // left out of this branch.
           UniversalBleLogger::LogInfo(
               "ConnectionLog: the previous link was replaced");
           NotifyConnectionChanged(connection->address, false, std::nullopt,

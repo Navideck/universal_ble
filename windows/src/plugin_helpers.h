@@ -366,6 +366,15 @@ GattFailure(const std::shared_ptr<Connection> &connection, const uint64_t link,
 // not close the gap: Windows drops and re-establishes the link on its own,
 // before the plugin handles the drop, so a request can still go out on a new
 // link. A lock orders the send against the plugin's handling, not the drop.
+//
+// A lock of the connection's own would avoid the shared mutex, but not the
+// rest. It would make the drop handler, which Windows runs on the threads
+// that deliver Bluetooth events, wait for a WinRT submission in flight: the
+// kind of cross-wait between the platform thread and the Bluetooth service
+// that deadlocked in HIL FIT-CONN-009. And it would gain little: once the
+// plugin has handled a drop or disconnect(), every request fails here. Only
+// one already past this check still goes out, as a request already
+// dispatched does on the other platforms.
 inline void ThrowIfLinkGone(const Connection &connection,
                             const uint64_t link) {
   if (connection.closed.load() || connection.link.load() != link) {
