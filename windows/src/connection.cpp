@@ -57,6 +57,13 @@ std::optional<FlutterError> UniversalBlePlugin::Connect(
 // record that failed that confirmation, which is replaced although it still
 // looks connected. ConnectionStatus is a local property read, so it is read
 // under the lock, as in ConfirmLinkAsync.
+//
+// Closing a record that was reported connected drops its subscriptions, so
+// Dart has to learn of it. Not with a disconnect now: Dart's connect()
+// completes on the first connection event, and would fail while the new
+// attempt goes on. The new record reports it once it is connected
+// (Connection::replaced_connected); a failed attempt reports its failure,
+// which is the disconnect.
 void UniversalBlePlugin::StartConnect(
     const uint64_t bluetooth_address, const bool auto_connect,
     const std::shared_ptr<Connection> &stale_connection) {
@@ -92,10 +99,18 @@ void UniversalBlePlugin::StartConnect(
       } else if (!stale_connection && existing->auto_connect == auto_connect) {
         return;
       }
-      stale = TakeLocked(existing, stale_reservation);
+    }
+    // Carried over from an attempt that is replaced before it reported the
+    // loss.
+    const bool replaced_connected =
+        it != connections_.end() &&
+        (it->second->connected || it->second->replaced_connected);
+    if (it != connections_.end()) {
+      stale = TakeLocked(it->second, stale_reservation);
     }
     connection = std::make_shared<Connection>(
         bluetooth_address, ++next_connect_generation_, auto_connect);
+    connection->replaced_connected = replaced_connected;
     connections_.emplace(bluetooth_address, connection);
     latest_generations_[bluetooth_address] = connection->generation;
   }
@@ -500,6 +515,17 @@ fire_and_forget UniversalBlePlugin::ConfirmLinkAsync(
         UniversalBleLogger::LogInfo("ConnectionLog: Connected");
         NotifyConnectionChanged(connection->address, true, std::nullopt,
                                 connection->generation, false);
+        if (std::exchange(connection->replaced_connected, false)) {
+          // The connected record this one replaced is gone, and its
+          // subscriptions with it (StartConnect). After the event that
+          // completes connect(), so that call reports the new link.
+          UniversalBleLogger::LogInfo(
+              "ConnectionLog: the previous link was replaced");
+          NotifyConnectionChanged(connection->address, false, std::nullopt,
+                                  connection->generation, false);
+          NotifyConnectionChanged(connection->address, true, std::nullopt,
+                                  connection->generation, false);
+        }
         co_return;
       }
     }

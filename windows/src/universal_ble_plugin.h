@@ -148,6 +148,11 @@ struct Connection {
   // an autoConnect connection is down and Windows re-establishes it
   // (GattSession.MaintainConnection).
   bool connected = false;
+  // This attempt replaced a record that was reported connected, whose
+  // subscriptions went with it (StartConnect). Once the attempt is reported
+  // connected, a disconnect and a connect follow, so Dart learns of the loss
+  // without the pending connect() failing.
+  bool replaced_connected = false;
   // Counts the link drops of an autoConnect connection, as the plugin handles
   // them (ConnectionStatusChanged). A request admitted on one link checks it
   // right before it is sent and fails if it has changed, and a notification

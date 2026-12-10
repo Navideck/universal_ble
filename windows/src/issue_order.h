@@ -57,6 +57,37 @@ private:
   };
 
 public:
+  class Turn;
+
+  // What a request waits on for its turn: the turn's event, and how far the
+  // requests ahead have got, so a wait can tell a slow queue from a stuck
+  // one. Empty when it is already the request's turn. Copies share the
+  // event and keep it valid.
+  class Pending {
+  public:
+    Pending() = default;
+    explicit operator bool() const { return turn_ != nullptr; }
+    [[nodiscard]] HANDLE handle() const { return turn_->handle(); }
+    [[nodiscard]] bool IsSet() const { return turn_->IsSet(); }
+    [[nodiscard]] const std::shared_ptr<const Event> &event() const {
+      return turn_;
+    }
+    // Counts the requests that have been issued or have failed in order.
+    // Changes whenever the queue ahead moves.
+    [[nodiscard]] uint64_t Progress() const {
+      std::lock_guard lock(state_->mutex);
+      return state_->released;
+    }
+
+  private:
+    friend class Turn;
+    Pending(std::shared_ptr<State> state, std::shared_ptr<const Event> turn)
+        : state_(std::move(state)), turn_(std::move(turn)) {}
+
+    std::shared_ptr<State> state_;
+    std::shared_ptr<const Event> turn_;
+  };
+
   class Turn {
   public:
     Turn() = default;
@@ -76,10 +107,11 @@ public:
     Turn &operator=(const Turn &) = delete;
     ~Turn() { Issued(); }
 
-    // The event to wait for, or nullptr when it is already this request's
-    // turn. Holding the result keeps the event valid.
-    [[nodiscard]] std::shared_ptr<const Event> Pending() const {
-      return turn_ && !turn_->IsSet() ? turn_ : nullptr;
+    // What to wait on, or empty when it is already this request's turn.
+    [[nodiscard]] IssueOrder::Pending Pending() const {
+      if (!turn_ || turn_->IsSet())
+        return {};
+      return IssueOrder::Pending(state_, turn_);
     }
 
     // Lets the requests after this one go once every request before it is

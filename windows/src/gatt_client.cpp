@@ -37,9 +37,11 @@ void UniversalBlePlugin::SetNotifiable(
 // lookup that fills it. Either way requests reach the device in the order the
 // app made them, also when it does not await them.
 //
-// A descriptor request always takes the thread pool: its descriptor is
-// queried from the device before the turn is awaited, so that query does not
-// hold up the requests after it.
+// A descriptor request always takes the thread pool. It looks its
+// characteristic and descriptor up before it awaits its turn, from Windows'
+// cache when it has them, and within one lookup budget (kLookupBudget), so
+// the lookup overlaps the requests before it. The requests after it wait for
+// that lookup, but never past the budget.
 //
 // Every request is awaited on the thread pool, holding the plugin lease only
 // while running, so completions do not queue up on the platform thread.
@@ -78,15 +80,33 @@ fire_and_forget UniversalBlePlugin::GattRequestAsync(
       }
     } else {
       co_await Unleased(plugin, winrt::resume_background());
+      const auto deadline = LookupDeadline();
       const auto lookup = std::make_shared<CharacteristicLookup>();
-      co_await Unleased(plugin, ResolveCharacteristicAsync(
-                                    connection, live.device, key, lookup));
-      const auto found = co_await Unleased(
-          plugin, lookup->Take().GetDescriptorsForUuidAsync(
-                      uuid_to_guid(request.descriptor),
-                      BluetoothCacheMode::Uncached));
-      ThrowIfFailed(request.context, target, found);
-      gatt_target = FirstDescriptorOrThrow(found, request.descriptor);
+      co_await Unleased(plugin,
+                        ResolveCharacteristicAsync(connection, live.device, key,
+                                                   deadline, lookup));
+      const auto characteristic = lookup->Take();
+      const auto descriptor_guid = uuid_to_guid(request.descriptor);
+      // Windows answers Cached with nothing when it has not cached the
+      // characteristic's descriptors, so a miss is checked on the device.
+      for (const auto mode :
+           {BluetoothCacheMode::Cached, BluetoothCacheMode::Uncached}) {
+        const auto found = co_await Unleased(
+            plugin,
+            BoundedAsync(characteristic.GetDescriptorsForUuidAsync(
+                             descriptor_guid, mode),
+                         deadline));
+        ThrowIfFailed(request.context, target, found);
+        if (found.Descriptors().Size() != 0) {
+          gatt_target = found.Descriptors().GetAt(0);
+          break;
+        }
+      }
+      if (!gatt_target) {
+        throw create_flutter_error(UniversalBleErrorCode::kFailed,
+                                   "Descriptor not found: " +
+                                       request.descriptor);
+      }
       if (!co_await Unleased(plugin, AwaitIssueTurnAsync(turn.Pending())))
         throw IssueTurnTimeout();
     }
@@ -284,7 +304,8 @@ fire_and_forget UniversalBlePlugin::RefreshSubscriptionsAsync(
         std::optional<event_token> added;
         try {
           co_await Unleased(plugin, ResolveCharacteristicAsync(
-                                        connection, device, key, lookup));
+                                        connection, device, key,
+                                        LookupDeadline(), lookup));
           if (!lookup->error.has_value()) {
             added = RegisterValueChangedHandler(connection, link, key.first,
                                                 key.second,
@@ -423,20 +444,23 @@ IAsyncAction UniversalBlePlugin::DiscoverServicesOnceAsync(
     std::shared_ptr<ServiceDiscovery> out) {
   try {
     // The device is read only when Windows has not cached the services.
-    auto services =
-        co_await device.GetGattServicesAsync(BluetoothCacheMode::Cached);
+    // Each query is bounded (BoundedAsync), as a lookup's are: one Windows
+    // leaves pending would otherwise hold the discovery until the link
+    // closes.
+    auto services = co_await BoundedAsync(
+        device.GetGattServicesAsync(BluetoothCacheMode::Cached));
     if (services.Status() != GattCommunicationStatus::Success ||
         services.Services().Size() == 0) {
-      services =
-          co_await device.GetGattServicesAsync(BluetoothCacheMode::Uncached);
+      services = co_await BoundedAsync(
+          device.GetGattServicesAsync(BluetoothCacheMode::Uncached));
     }
     ThrowIfFailed("DiscoverServices", "services", services);
     for (const auto &service : services.Services()) {
       const auto service_uuid = guid_to_uuid(service.Uuid());
       GattCharacteristicsResult characteristics{nullptr};
       try {
-        characteristics = co_await service.GetCharacteristicsAsync(
-            BluetoothCacheMode::Uncached);
+        characteristics = co_await BoundedAsync(
+            service.GetCharacteristicsAsync(BluetoothCacheMode::Uncached));
       } catch (const hresult_error &err) {
         if (err.code() != E_ACCESSDENIED ||
             service.Uuid() != GattServiceUuids::HumanInterfaceDevice())
@@ -456,8 +480,8 @@ IAsyncAction UniversalBlePlugin::DiscoverServicesOnceAsync(
           // A failed descriptor query leaves the characteristic listed with
           // no descriptors rather than failing the whole discovery.
           try {
-            const auto found = co_await characteristic.GetDescriptorsAsync(
-                BluetoothCacheMode::Cached);
+            const auto found = co_await BoundedAsync(
+                characteristic.GetDescriptorsAsync(BluetoothCacheMode::Cached));
             if (found.Status() == GattCommunicationStatus::Success) {
               for (const auto &descriptor : found.Descriptors()) {
                 descriptors.push_back(flutter::CustomEncodableValue(
