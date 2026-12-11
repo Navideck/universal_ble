@@ -36,6 +36,12 @@ public:
     // nullptr when the event could not be created: nothing can wait on it, so
     // a caller fails instead of waiting.
     [[nodiscard]] HANDLE handle() const { return handle_; }
+    // An event that could not be created counts as set, so nothing waits on
+    // it forever. IssueOrder's Pending and Turn use this.
+    [[nodiscard]] bool IsSet() const {
+      return handle_ == nullptr ||
+             WaitForSingleObject(handle_, 0) == WAIT_OBJECT_0;
+    }
     void Set() const {
       if (handle_ != nullptr) {
         SetEvent(handle_);
