@@ -16,9 +16,6 @@ import 'package:universal_ble_hil/src/hil_peripheral.dart';
 const _scenario = String.fromEnvironment('HIL_CLOSE_SCENARIO');
 const _readyFile = String.fromEnvironment('HIL_READY_FILE');
 
-const _setCccDelay = 0x0d;
-const _pauseAdvertising = 0x18;
-
 /// How long the fixture keeps the operation pending: far longer than the
 /// process may take to exit.
 const _pendingFor = Duration(seconds: 15);
@@ -45,7 +42,7 @@ Future<void> main() async {
     switch (_scenario) {
       case 'connect':
         // The device goes out of range, then a connect waits for it.
-        await peripheral.command(_pauseAdvertising, pending);
+        await peripheral.command(HilCommand.pauseAdvertising, pending);
         await peripheral.requestDisconnect(_dropDelay);
         // Polled: the disconnect event can arrive before a listener would.
         final deadline = DateTime.now().add(HilPeripheral.operationTimeout);
@@ -63,7 +60,7 @@ Future<void> main() async {
         break;
       case 'subscribe':
         // The fixture holds the CCC write, so the subscribe stays pending.
-        await peripheral.command(_setCccDelay, pending);
+        await peripheral.command(HilCommand.armCccDelay, pending);
         unawaited(peripheral.subscribe(HilUuid.notify).catchError((Object _) {}));
       case 'read':
         // The fixture holds the read's response.
@@ -80,7 +77,7 @@ Future<void> main() async {
         await peripheral.subscribe(HilUuid.multi);
         await UniversalBle.startScan();
         await _advertise();
-        await peripheral.command(_setCccDelay, pending);
+        await peripheral.command(HilCommand.armCccDelay, pending);
         unawaited(peripheral.subscribe(HilUuid.notify).catchError((Object _) {}));
       default:
         throw ArgumentError.value(_scenario, 'HIL_CLOSE_SCENARIO');

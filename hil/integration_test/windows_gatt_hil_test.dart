@@ -1,6 +1,6 @@
 import 'dart:convert';
-import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
 import 'package:universal_ble/universal_ble.dart';
@@ -42,6 +42,7 @@ void main() {
         await _reconnectWithoutDiscovery(peripheral);
         await _expectOperationsWork(peripheral);
       },
+      skip: defaultTargetPlatform != TargetPlatform.windows,
     );
 
     testWidgets(
@@ -66,6 +67,7 @@ void main() {
         }
         await peripheral.unsubscribe(HilUuid.notify);
       },
+      skip: defaultTargetPlatform != TargetPlatform.windows,
     );
 
     testWidgets(
@@ -80,6 +82,7 @@ void main() {
         }
         await _expectOperationsWork(peripheral);
       },
+      skip: defaultTargetPlatform != TargetPlatform.windows,
     );
 
     testWidgets(
@@ -111,6 +114,7 @@ void main() {
         await _expectNotification(peripheral, [0x04, 0x01]);
         await peripheral.unsubscribe(HilUuid.notify);
       },
+      skip: defaultTargetPlatform != TargetPlatform.windows,
     );
 
     testWidgets(
@@ -149,6 +153,7 @@ void main() {
           );
         }
       },
+      skip: defaultTargetPlatform != TargetPlatform.windows,
     );
 
     testWidgets(
@@ -172,6 +177,7 @@ void main() {
           orderedEquals([0x70, count - 1]),
         );
       },
+      skip: defaultTargetPlatform != TargetPlatform.windows,
     );
   });
 }

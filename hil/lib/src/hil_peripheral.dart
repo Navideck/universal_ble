@@ -537,6 +537,12 @@ final class HilPeripheral {
 
   static List<int> _uint16(int value) => [value & 0xff, value >> 8 & 0xff];
 
+  /// Encodes a command's `uint16` delay. `0xffff` is excluded because the
+  /// five-byte operation faults ([_armOperationFault]) reserve it for their
+  /// disconnect delay, where it means "never disconnect"; the other delays
+  /// this encodes stop at `0xfffe` too, which no test comes near.
+  /// [requestDisconnect] does not use this: the disconnect command has no
+  /// sentinel, so `0xffff` is a real delay there.
   static int _durationMilliseconds(Duration value, String name) {
     final milliseconds = value.inMilliseconds;
     if (milliseconds < 0 || milliseconds >= 0xffff) {
