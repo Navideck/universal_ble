@@ -14,7 +14,7 @@ namespace universal_ble {
 //
 // A close holds a Reservation for as long as it runs. The address is closing
 // while any reservation for it is alive; reservations are released from any
-// thread. Reserve, IsClosing and Released require the caller's lock, so that
+// thread. Reserve and Released require the caller's lock, so that
 // taking a reservation is atomic with removing the connection it belongs to.
 class AddressCleanupGate {
 public:
@@ -33,13 +33,9 @@ public:
     Signal(const Signal &) = delete;
     Signal &operator=(const Signal &) = delete;
 
+    // nullptr when the event could not be created: nothing can wait on it, so
+    // a caller fails instead of waiting.
     [[nodiscard]] HANDLE handle() const { return handle_; }
-    // An event that could not be created counts as set, so nothing waits on
-    // it forever.
-    [[nodiscard]] bool IsSet() const {
-      return handle_ == nullptr ||
-             WaitForSingleObject(handle_, 0) == WAIT_OBJECT_0;
-    }
     void Set() const {
       if (handle_ != nullptr) {
         SetEvent(handle_);
@@ -70,10 +66,6 @@ public:
     return reservation;
   }
 
-  [[nodiscard]] bool IsClosing(uint64_t address) {
-    return Released(address) != nullptr;
-  }
-
   // The signal of the address's closing period, or nullptr when it is not
   // closing. Holding the result keeps the event valid.
   [[nodiscard]] std::shared_ptr<const Signal> Released(uint64_t address) {
@@ -88,6 +80,7 @@ public:
     return it->second.released;
   }
 
+  // For tests only: how many addresses the gate remembers.
   [[nodiscard]] size_t TrackedAddresses() const { return closing_.size(); }
 
 private:

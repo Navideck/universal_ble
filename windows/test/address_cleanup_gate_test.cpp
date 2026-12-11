@@ -15,6 +15,11 @@ bool Check(bool condition, const char *expression, int line) {
             << std::endl;
   return false;
 }
+
+// Whether `address` has a close still running.
+bool IsClosing(AddressCleanupGate &gate, uint64_t address) {
+  return gate.Released(address) != nullptr;
+}
 }  // namespace
 
 #define CHECK(expression)                              \
@@ -31,7 +36,7 @@ int main() {
   // An address nobody closed is not closing.
   {
     AddressCleanupGate gate;
-    CHECK(!gate.IsClosing(kA));
+    CHECK(!IsClosing(gate, kA));
     CHECK(gate.TrackedAddresses() == 0);
   }
 
@@ -39,13 +44,13 @@ int main() {
   {
     AddressCleanupGate gate;
     auto first = gate.Reserve(kA);
-    CHECK(gate.IsClosing(kA));
+    CHECK(IsClosing(gate, kA));
     auto second = gate.Reserve(kA);
-    CHECK(gate.IsClosing(kA));
+    CHECK(IsClosing(gate, kA));
     first.reset();
-    CHECK(gate.IsClosing(kA));
+    CHECK(IsClosing(gate, kA));
     second.reset();
-    CHECK(!gate.IsClosing(kA));
+    CHECK(!IsClosing(gate, kA));
     CHECK(gate.TrackedAddresses() == 0);
   }
 
@@ -53,21 +58,21 @@ int main() {
   {
     AddressCleanupGate gate;
     auto a = gate.Reserve(kA);
-    CHECK(gate.IsClosing(kA));
-    CHECK(!gate.IsClosing(kB));
+    CHECK(IsClosing(gate, kA));
+    CHECK(!IsClosing(gate, kB));
     auto b = gate.Reserve(kB);
     a.reset();
-    CHECK(!gate.IsClosing(kA));
-    CHECK(gate.IsClosing(kB));
+    CHECK(!IsClosing(gate, kA));
+    CHECK(IsClosing(gate, kB));
   }
 
   // A new reservation after every close finished starts a new closing period.
   {
     AddressCleanupGate gate;
     gate.Reserve(kA).reset();
-    CHECK(!gate.IsClosing(kA));
+    CHECK(!IsClosing(gate, kA));
     auto again = gate.Reserve(kA);
-    CHECK(gate.IsClosing(kA));
+    CHECK(IsClosing(gate, kA));
   }
 
   // Finished addresses are forgotten when another address is reserved, so the
@@ -78,7 +83,7 @@ int main() {
     CHECK(gate.TrackedAddresses() == 1);
     auto b = gate.Reserve(kB);
     CHECK(gate.TrackedAddresses() == 1);
-    CHECK(gate.IsClosing(kB));
+    CHECK(IsClosing(gate, kB));
   }
 
   // Closes finish on other threads (the WinRT thread pool).
@@ -91,11 +96,11 @@ int main() {
         reservation.reset();
       });
     }
-    CHECK(gate.IsClosing(kA));
+    CHECK(IsClosing(gate, kA));
     for (auto &closer : closers) {
       closer.join();
     }
-    CHECK(!gate.IsClosing(kA));
+    CHECK(!IsClosing(gate, kA));
   }
 
   // The signal is set when the last reservation of a period is released, on

@@ -13,16 +13,16 @@ namespace universal_ble {
 ErrorOr<BleConnectionState> UniversalBlePlugin::GetConnectionState(
     const std::string &device_id) {
   try {
-    BluetoothLEDevice device{nullptr};
-    {
-      std::lock_guard lock(connections_mutex_);
-      const auto it = connections_.find(str_to_mac_address(device_id));
-      if (it == connections_.end() || !it->second->connected) {
-        return BleConnectionState::kDisconnected;
-      }
-      device = it->second->objects.device;
+    // Read under the lock, as StartConnect does: objects are closed only
+    // after TakeLocked removes their record, so a close cannot happen between
+    // the lookup and the read and make the read throw.
+    std::lock_guard lock(connections_mutex_);
+    const auto it = connections_.find(str_to_mac_address(device_id));
+    if (it == connections_.end() || !it->second->connected) {
+      return BleConnectionState::kDisconnected;
     }
-    return device.ConnectionStatus() == BluetoothConnectionStatus::Connected
+    return it->second->objects.device.ConnectionStatus() ==
+                   BluetoothConnectionStatus::Connected
                ? BleConnectionState::kConnected
                : BleConnectionState::kDisconnected;
   } catch (...) {
@@ -305,6 +305,12 @@ fire_and_forget UniversalBlePlugin::ConnectAsync(
             break;
           }
         }
+        // resume_on_signal on a null handle never resumes: SetThreadpoolWait
+        // with no handle drops the timeout too. Fail instead, as IssueOrder
+        // does; an autoConnect attempt retries once the close is done.
+        if (released->handle() == nullptr)
+          throw ConnectFailure{
+              "Could not wait for the previous connection to close"};
         const auto remaining = std::chrono::duration_cast<TimeSpan>(
             deadline - std::chrono::steady_clock::now());
         if (remaining <= TimeSpan::zero())
@@ -562,9 +568,13 @@ fire_and_forget UniversalBlePlugin::ConfirmLinkAsync(
   FailConnection(connection, failure.value());
 }
 
-// A plain connection ends with its link. An autoConnect connection keeps its
-// session, which has Windows re-establish the link; it is reported
-// disconnected meanwhile and loses its subscriptions, as the peripheral does.
+// A plain connection ends with its link: it is reported disconnected and
+// closed. Its session maintains the connection too, so Windows may already be
+// re-establishing the link; the close turns that off, and if the link is back
+// when the close reads its status, sends its unsubscribe writes over it first.
+// An autoConnect connection keeps its session, which has Windows re-establish
+// the link; it is reported disconnected meanwhile and loses its subscriptions,
+// as the peripheral does.
 void UniversalBlePlugin::ConnectionStatusChanged(
     const std::weak_ptr<Connection> &weak_connection,
     const BluetoothLEDevice &sender) {
