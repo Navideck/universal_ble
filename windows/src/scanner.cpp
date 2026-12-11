@@ -212,14 +212,10 @@ void UniversalBlePlugin::PushScanResultLocked(
 void UniversalBlePlugin::MergeScanPacket(ScanRecord &record,
                                          const UniversalBleScanResult &packet,
                                          const bool is_scan_response) {
-  const auto has_items = [](const auto *value) {
-    return value != nullptr && !value->empty();
-  };
   auto &merged = record.result;
-  // A shortened name does not replace the complete one.
-  if (has_items(packet.name()) &&
-      !(has_items(merged.name()) &&
-        merged.name()->size() > packet.name()->size())) {
+  if (packet.name() != nullptr &&
+      TakesName(merged.name() != nullptr ? merged.name()->size() : 0,
+                packet.name()->size())) {
     merged.set_name(*packet.name());
   }
   if (packet.is_paired() != nullptr) {
@@ -230,46 +226,23 @@ void UniversalBlePlugin::MergeScanPacket(ScanRecord &record,
   }
   auto &lists =
       is_scan_response ? record.scan_response : record.advertisement;
-  if (has_items(packet.services()))
-    lists.services = *packet.services();
-  if (has_items(packet.service_data()))
-    lists.service_data = *packet.service_data();
-  if (has_items(packet.manufacturer_data_list()))
-    lists.manufacturer_data = *packet.manufacturer_data_list();
+  ReplaceIfCarried(lists.services, packet.services());
+  ReplaceIfCarried(lists.service_data, packet.service_data());
+  ReplaceIfCarried(lists.manufacturer_data, packet.manufacturer_data_list());
 
-  const auto &advertisement = record.advertisement;
-  const auto &scan_response = record.scan_response;
-  auto services = advertisement.services;
-  for (const auto &service : scan_response.services) {
-    if (std::find(services.begin(), services.end(), service) ==
-        services.end()) {
-      services.push_back(service);
-    }
-  }
-  // On a UUID in both, the advertisement's data is kept.
-  auto service_data = advertisement.service_data;
-  service_data.insert(scan_response.service_data.begin(),
-                      scan_response.service_data.end());
-  const auto same = [](const flutter::EncodableValue &a,
-                       const flutter::EncodableValue &b) {
-    const auto *x = custom_value_if<UniversalManufacturerData>(a);
-    const auto *y = custom_value_if<UniversalManufacturerData>(b);
-    return x != nullptr && y != nullptr && *x == *y;
-  };
-  auto manufacturer_data = advertisement.manufacturer_data;
-  for (const auto &entry : scan_response.manufacturer_data) {
-    if (std::none_of(
-            manufacturer_data.begin(), manufacturer_data.end(),
-            [&](const auto &existing) { return same(existing, entry); })) {
-      manufacturer_data.push_back(entry);
-    }
-  }
-  if (!services.empty())
-    merged.set_services(services);
-  if (!service_data.empty())
-    merged.set_service_data(service_data);
-  if (!manufacturer_data.empty())
-    merged.set_manufacturer_data_list(manufacturer_data);
+  const auto all = MergeAdvertisedLists(
+      record.advertisement, record.scan_response,
+      [](const flutter::EncodableValue &a, const flutter::EncodableValue &b) {
+        const auto *x = custom_value_if<UniversalManufacturerData>(a);
+        const auto *y = custom_value_if<UniversalManufacturerData>(b);
+        return x != nullptr && y != nullptr && *x == *y;
+      });
+  if (!all.services.empty())
+    merged.set_services(all.services);
+  if (!all.service_data.empty())
+    merged.set_service_data(all.service_data);
+  if (!all.manufacturer_data.empty())
+    merged.set_manufacturer_data_list(all.manufacturer_data);
 }
 
 // Requires scan_mutex_. Filters the result and queues it for Flutter.

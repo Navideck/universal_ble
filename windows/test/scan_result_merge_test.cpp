@@ -1,14 +1,22 @@
 // Unit tests for the pure scan decisions used by
-// UniversalBlePlugin::PushScanResultLocked: connectability of scan responses
-// and the wait for a device's first scan response.
+// UniversalBlePlugin::PushScanResultLocked: connectability of scan responses,
+// the wait for a device's first scan response, and how MergeScanPacket merges
+// a device's packets.
 
 #include "scan_result_merge.h"
 
 #include <iostream>
+#include <map>
+#include <string>
+#include <utility>
+#include <vector>
 
 using universal_ble::DeriveConnectableState;
+using universal_ble::MergeAdvertisedLists;
 using universal_ble::NextScanResponseWait;
+using universal_ble::ReplaceIfCarried;
 using universal_ble::ScanResponseWait;
+using universal_ble::TakesName;
 
 namespace {
 
@@ -19,6 +27,20 @@ bool Check(bool condition, const char *expression, int line) {
   std::cerr << "CHECK failed at line " << line << ": " << expression
             << std::endl;
   return false;
+}
+
+// Stands in for AdvertisedLists: service UUIDs, service data by UUID, and
+// manufacturer data as (company id, payload).
+using ManufacturerData = std::pair<int, std::string>;
+struct Lists {
+  std::vector<std::string> services;
+  std::map<std::string, std::string> service_data;
+  std::vector<ManufacturerData> manufacturer_data;
+};
+
+bool SameManufacturerData(const ManufacturerData &a,
+                          const ManufacturerData &b) {
+  return a == b;
 }
 
 }  // namespace
@@ -117,6 +139,75 @@ int main() {
     const auto step = NextScanResponseWait(ScanResponseWait::kDone, false, true);
     CHECK(step.report);
     CHECK(!step.start_timer);
+  }
+
+  // Name: a packet's name is taken unless the known one is longer, so a
+  // shortened name does not replace the complete one.
+  CHECK(TakesName(/*known_length=*/0, /*packet_length=*/4));
+  CHECK(TakesName(4, 4));
+  CHECK(TakesName(4, 9));
+  CHECK(!TakesName(9, 4));
+  // A packet without a name keeps the known one, and no name stays no name.
+  CHECK(!TakesName(9, 0));
+  CHECK(!TakesName(0, 0));
+
+  // A packet replaces only the lists it carries.
+  {
+    std::vector<std::string> stored{"a"};
+    ReplaceIfCarried<std::vector<std::string>>(stored, nullptr);
+    CHECK(stored == std::vector<std::string>{"a"});
+    const std::vector<std::string> empty;
+    ReplaceIfCarried(stored, &empty);
+    CHECK(stored == std::vector<std::string>{"a"});
+    const std::vector<std::string> carried{"b"};
+    ReplaceIfCarried(stored, &carried);
+    CHECK(stored == std::vector<std::string>{"b"});
+  }
+
+  // Services: the advertisement's, then the scan response's it lacks, each
+  // once.
+  {
+    const Lists advertisement{{"a", "b"}, {}, {}};
+    const Lists scan_response{{"b", "c", "c"}, {}, {}};
+    const auto merged = MergeAdvertisedLists(advertisement, scan_response,
+                                             SameManufacturerData);
+    CHECK((merged.services == std::vector<std::string>{"a", "b", "c"}));
+  }
+  // Service data: the union, and the advertisement's data wins on a UUID in
+  // both.
+  {
+    const Lists advertisement{{}, {{"a", "adv"}}, {}};
+    const Lists scan_response{{}, {{"a", "rsp"}, {"b", "rsp"}}, {}};
+    const auto merged = MergeAdvertisedLists(advertisement, scan_response,
+                                             SameManufacturerData);
+    CHECK(merged.service_data.size() == 2);
+    CHECK(merged.service_data.at("a") == "adv");
+    CHECK(merged.service_data.at("b") == "rsp");
+  }
+  // Manufacturer data: an entry already in the advertisement is not
+  // repeated; a different payload for the same company is kept.
+  {
+    const Lists advertisement{{}, {}, {{0x59, "x"}}};
+    const Lists scan_response{{}, {}, {{0x59, "x"}, {0x59, "y"}, {0x4c, "z"}}};
+    const auto merged = MergeAdvertisedLists(advertisement, scan_response,
+                                             SameManufacturerData);
+    CHECK((merged.manufacturer_data ==
+           std::vector<ManufacturerData>{{0x59, "x"}, {0x59, "y"},
+                                         {0x4c, "z"}}));
+  }
+  // Either side alone is reported as it is.
+  {
+    const Lists only{{"a"}, {{"a", "d"}}, {{1, "m"}}};
+    const Lists none{};
+    const auto from_advertisement =
+        MergeAdvertisedLists(only, none, SameManufacturerData);
+    const auto from_scan_response =
+        MergeAdvertisedLists(none, only, SameManufacturerData);
+    for (const auto *merged : {&from_advertisement, &from_scan_response}) {
+      CHECK(merged->services == only.services);
+      CHECK(merged->service_data == only.service_data);
+      CHECK(merged->manufacturer_data == only.manufacturer_data);
+    }
   }
 
   return 0;

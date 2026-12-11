@@ -1,5 +1,7 @@
 #pragma once
 
+#include <algorithm>
+#include <cstddef>
 #include <optional>
 
 namespace universal_ble {
@@ -59,6 +61,56 @@ inline ScanResponseStep NextScanResponseWait(ScanResponseWait state,
   default:
     return {ScanResponseWait::kDone, true, false};
   }
+}
+
+// A shortened name does not replace the complete one: a packet's name is
+// taken unless the name already known is longer. A length of zero means no
+// name.
+inline bool TakesName(std::size_t known_length, std::size_t packet_length) {
+  return packet_length > 0 && known_length <= packet_length;
+}
+
+// A packet replaces the lists it carries and keeps the others. A list that
+// is null or empty is not carried.
+template <typename List>
+void ReplaceIfCarried(List &stored, const List *carried) {
+  if (carried != nullptr && !carried->empty()) {
+    stored = *carried;
+  }
+}
+
+// The lists of a device, from those of its latest advertisement and its
+// latest scan response, which carry different parts of the device's data:
+// the advertisement's lists, plus the scan response's entries they lack. On a
+// service-data UUID in both, the advertisement's data is kept.
+// `same_manufacturer_data(a, b)` says whether two entries are the same.
+//
+// `Lists` has `services` and `manufacturer_data` sequences and a
+// `service_data` map, as AdvertisedLists does.
+template <typename Lists, typename SameManufacturerData>
+Lists MergeAdvertisedLists(const Lists &advertisement,
+                           const Lists &scan_response,
+                           SameManufacturerData same_manufacturer_data) {
+  Lists merged = advertisement;
+  for (const auto &service : scan_response.services) {
+    if (std::find(merged.services.begin(), merged.services.end(), service) ==
+        merged.services.end()) {
+      merged.services.push_back(service);
+    }
+  }
+  // insert keeps an existing key's value.
+  merged.service_data.insert(scan_response.service_data.begin(),
+                             scan_response.service_data.end());
+  for (const auto &entry : scan_response.manufacturer_data) {
+    if (std::none_of(merged.manufacturer_data.begin(),
+                     merged.manufacturer_data.end(),
+                     [&](const auto &existing) {
+                       return same_manufacturer_data(existing, entry);
+                     })) {
+      merged.manufacturer_data.push_back(entry);
+    }
+  }
+  return merged;
 }
 
 }  // namespace universal_ble
