@@ -3,73 +3,72 @@ project(universal_ble_windows_tests LANGUAGES CXX)
 
 enable_testing()
 
-add_executable(async_operation_tracker_test async_operation_tracker_test.cpp)
-target_compile_features(async_operation_tracker_test PRIVATE cxx_std_20)
-target_include_directories(async_operation_tracker_test PRIVATE ../src)
+# Adds a test executable built the way the plugin ships: C++20, warnings as
+# errors and, on MSVC, the standard library without exceptions
+# (_HAS_EXCEPTIONS=0), as Flutter's app template builds the plugin. The tests
+# that need no Windows API also build with GCC and Clang.
+function(universal_ble_test name)
+  add_executable(${name} ${ARGN})
+  target_compile_features(${name} PRIVATE cxx_std_20)
+  target_include_directories(${name} PRIVATE ../src)
+  if(MSVC)
+    target_compile_options(${name} PRIVATE /W4 /WX /utf-8 /EHsc /permissive-)
+    target_compile_definitions(${name} PRIVATE _HAS_EXCEPTIONS=0)
+  else()
+    target_compile_options(${name} PRIVATE -Wall -Wextra -Werror)
+  endif()
+  add_test(NAME ${name} COMMAND ${name})
+endfunction()
 
-add_test(NAME async_operation_tracker_test COMMAND async_operation_tracker_test)
+universal_ble_test(async_operation_tracker_test async_operation_tracker_test.cpp)
 
-add_executable(scan_result_merge_test scan_result_merge_test.cpp)
-target_compile_features(scan_result_merge_test PRIVATE cxx_std_20)
-target_include_directories(scan_result_merge_test PRIVATE ../src)
-
-add_test(NAME scan_result_merge_test COMMAND scan_result_merge_test)
+universal_ble_test(scan_result_merge_test scan_result_merge_test.cpp)
 
 # Drives the platform-agnostic filter core from the shared Dart/Android/C++
 # conformance fixture.
-add_executable(scan_filter_matcher_test
+universal_ble_test(scan_filter_matcher_test
   scan_filter_matcher_test.cpp
   ../src/scan_filter_matcher.cpp
 )
-target_compile_features(scan_filter_matcher_test PRIVATE cxx_std_20)
-target_include_directories(scan_filter_matcher_test PRIVATE ../src)
 target_compile_definitions(scan_filter_matcher_test PRIVATE
   SCAN_FILTER_FIXTURE_PATH="${CMAKE_CURRENT_SOURCE_DIR}/../../test/fixtures/scan_filter_cases.tsv"
 )
 
-add_test(NAME scan_filter_matcher_test COMMAND scan_filter_matcher_test)
-
 # Drives the ATT error mapping used when a peripheral refuses a read, write or
 # subscription. Platform-agnostic so it runs on every host.
-add_executable(att_error_mapper_test
+universal_ble_test(att_error_mapper_test
   att_error_mapper_test.cpp
   ../src/att_error_mapper.cpp
 )
-target_compile_features(att_error_mapper_test PRIVATE cxx_std_20)
-target_include_directories(att_error_mapper_test PRIVATE ../src)
 target_compile_definitions(att_error_mapper_test PRIVATE
   ATT_ERROR_FIXTURE_PATH="${CMAKE_CURRENT_SOURCE_DIR}/../../test/fixtures/att_error_cases.tsv"
 )
 
-add_test(NAME att_error_mapper_test COMMAND att_error_mapper_test)
-
 # Covers the little-endian UUID expansion used for advertised Service Data.
 # Platform-agnostic so it runs on every host.
-add_executable(advertisement_uuid_test
+universal_ble_test(advertisement_uuid_test
   advertisement_uuid_test.cpp
   ../src/advertisement_uuid.cpp
 )
-target_compile_features(advertisement_uuid_test PRIVATE cxx_std_20)
-target_include_directories(advertisement_uuid_test PRIVATE ../src)
-
-add_test(NAME advertisement_uuid_test COMMAND advertisement_uuid_test)
 
 # Covers the per-characteristic failure state that keeps a wedged client from
 # logging one line per notification. Platform-agnostic so it runs on every host.
-add_executable(notification_failure_log_test
-  notification_failure_log_test.cpp
-)
-target_compile_features(notification_failure_log_test PRIVATE cxx_std_20)
-target_include_directories(notification_failure_log_test PRIVATE ../src)
+universal_ble_test(notification_failure_log_test notification_failure_log_test.cpp)
 
-add_test(NAME notification_failure_log_test COMMAND notification_failure_log_test)
+# Covers how a deviceId from Dart is read as a Bluetooth address.
+# Platform-agnostic so it runs on every host.
+universal_ble_test(device_address_test device_address_test.cpp)
 
 if(WIN32)
-  add_executable(cleanup_drain_test cleanup_drain_test.cpp)
-  target_compile_features(cleanup_drain_test PRIVATE cxx_std_20)
-  target_include_directories(cleanup_drain_test PRIVATE ../src)
+  # The per-address gate that makes a reconnect wait for the previous close.
+  # It and the request order below are built on Windows events.
+  universal_ble_test(address_cleanup_gate_test address_cleanup_gate_test.cpp)
+
+  # The per-device chain that issues GATT requests in call order.
+  universal_ble_test(issue_order_test issue_order_test.cpp)
+
+  universal_ble_test(cleanup_drain_test cleanup_drain_test.cpp)
   target_link_libraries(cleanup_drain_test PRIVATE windowsapp)
-  add_test(NAME cleanup_drain_test COMMAND cleanup_drain_test)
   set_tests_properties(cleanup_drain_test PROPERTIES TIMEOUT 10)
   add_test(NAME stalled_cleanup_drain_test
     COMMAND cleanup_drain_test --stalled-cleanup)
@@ -77,30 +76,18 @@ if(WIN32)
   add_test(NAME cleanup_pin_failure_test
     COMMAND cleanup_drain_test --pin-failure)
   set_tests_properties(cleanup_pin_failure_test PROPERTIES TIMEOUT 10)
-  add_executable(callback_drain_test callback_drain_test.cpp)
-  target_compile_features(callback_drain_test PRIVATE cxx_std_20)
-  target_include_directories(callback_drain_test PRIVATE ../src)
-  target_link_libraries(callback_drain_test PRIVATE windowsapp)
 
-  add_test(NAME callback_drain_test COMMAND callback_drain_test)
+  universal_ble_test(callback_drain_test callback_drain_test.cpp)
+  target_link_libraries(callback_drain_test PRIVATE windowsapp)
   set_tests_properties(callback_drain_test PROPERTIES TIMEOUT 10)
 
-  add_executable(initialization_lifetime_test initialization_lifetime_test.cpp)
-  target_compile_features(initialization_lifetime_test PRIVATE cxx_std_20)
-  target_include_directories(initialization_lifetime_test PRIVATE ../src)
+  universal_ble_test(initialization_lifetime_test initialization_lifetime_test.cpp)
   target_link_libraries(initialization_lifetime_test PRIVATE windowsapp)
-  if(MSVC)
-    target_compile_options(initialization_lifetime_test PRIVATE /EHsc)
-  endif()
-  add_test(NAME initialization_lifetime_test COMMAND initialization_lifetime_test)
   set_tests_properties(initialization_lifetime_test PROPERTIES TIMEOUT 10)
 
   # Covers the GATT status policy discovery uses: Windows denies access to some
   # services (it reserves HID over GATT, 0x1812, for itself), so AccessDenied is
   # skipped while every other status still ends discovery (#400).
-  add_executable(gatt_discovery_policy_test gatt_discovery_policy_test.cpp)
-  target_compile_features(gatt_discovery_policy_test PRIVATE cxx_std_20)
-  target_include_directories(gatt_discovery_policy_test PRIVATE ../src)
+  universal_ble_test(gatt_discovery_policy_test gatt_discovery_policy_test.cpp)
   target_link_libraries(gatt_discovery_policy_test PRIVATE windowsapp)
-  add_test(NAME gatt_discovery_policy_test COMMAND gatt_discovery_policy_test)
 endif()

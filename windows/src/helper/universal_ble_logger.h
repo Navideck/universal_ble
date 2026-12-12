@@ -1,8 +1,8 @@
 #pragma once
 
 #include <atomic>
-#include <iostream>
 #include <string>
+#include <string_view>
 
 #include "../generated/universal_ble.g.h"
 
@@ -24,6 +24,8 @@ public:
 private:
   static std::atomic<BleLogLevel> current_level_;
   static bool Allows(BleLogLevel level);
+  static void Write(std::string_view level, const std::string &message,
+                    bool with_timestamp = false);
 };
 
 }  // namespace universal_ble

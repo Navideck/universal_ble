@@ -46,6 +46,34 @@ abstract final class HilCommand {
   static const armConnectFault = 0x15;
   static const armDiscoveryFault = 0x16;
   static const setHidService = 0x17;
+  static const pauseAdvertising = 0x18;
+  static const setBonding = 0x19;
+  static const setAdvertisingProfile = 0x1a;
+}
+
+/// Flags of [HilCommand.setAdvertisingProfile]. Each takes effect when the
+/// fixture next advertises, which it does only while no host is connected.
+abstract final class HilAdvertising {
+  /// No name anywhere: the scan response is empty.
+  static const noName = 0x01;
+
+  /// Advertise [alternateName] instead of [HilPeripheral.deviceName].
+  static const otherName = 0x02;
+
+  /// Advertise [alternateService] instead of [HilUuid.service].
+  static const otherService = 0x04;
+
+  /// Append a little-endian counter to the manufacturer data, raised every
+  /// 200 ms.
+  static const counter = 0x08;
+
+  static const alternateName = 'UniversalBLE-HIL-B';
+  static const alternateService = '7e57ff01-7e57-4e57-8e57-7e5700000001';
+
+  /// The manufacturer data company ID, and the payload that always starts it:
+  /// the contract revision.
+  static const companyId = 0x7e57;
+  static const payloadPrefix = [HilPeripheral.contractRevision, 0x00];
 }
 
 final class HilTelemetry {
@@ -170,7 +198,9 @@ final class HilPeripheral {
     final result = Completer<BleDevice>();
     final subscription = UniversalBle.scanStream.listen((device) {
       if (!result.isCompleted &&
-          (device.name == deviceName || device.services.any(_isHilService))) {
+          // The name comes in the scan response, which Windows can hand
+          // over after the advertisement: wait for a result carrying it.
+          device.name == deviceName) {
         result.complete(device);
       }
     });
@@ -189,8 +219,6 @@ final class HilPeripheral {
     }
   }
 
-  static bool _isHilService(String uuid) =>
-      BleUuidParser.compareStrings(uuid, HilUuid.service);
 
   Future<void> close() =>
       UniversalBle.disconnect(deviceId, timeout: operationTimeout);
@@ -279,6 +307,22 @@ final class HilPeripheral {
 
   Future<void> requestNotificationPressure() =>
       command(HilCommand.notifyPressure);
+
+  /// Stops advertising for [pause], starting [after] from now. Commands arrive
+  /// over the link, and the fixture advertises only without one, so a pause
+  /// that starts later lets a host watch the fixture go away while it scans.
+  Future<void> pauseAdvertising(Duration pause,
+          {Duration after = Duration.zero}) =>
+      command(HilCommand.pauseAdvertising, [
+        ..._uint16(_durationMilliseconds(pause, 'pause')),
+        ..._uint16(_durationMilliseconds(after, 'after')),
+      ]);
+
+  /// Changes what the fixture advertises; see [HilAdvertising]. [extra] goes
+  /// after [HilAdvertising.payloadPrefix] in the manufacturer data: up to 4
+  /// bytes, or 2 with [HilAdvertising.counter]. Reset restores the default.
+  Future<void> setAdvertisingProfile(int flags, {List<int> extra = const []}) =>
+      command(HilCommand.setAdvertisingProfile, [flags, ...extra]);
 
   Future<void> armConnectFault(Duration delay) => command(
       HilCommand.armConnectFault,
@@ -404,7 +448,7 @@ final class HilPeripheral {
       );
 
   Future<void> armDiscoveryFault(
-          {required Duration delay, required Duration disconnectAfter}) =>
+          {required Duration delay, Duration? disconnectAfter}) =>
       _armOperationFault(HilCommand.armDiscoveryFault,
           attError: 0, delay: delay, disconnectAfter: disconnectAfter);
 
@@ -493,6 +537,12 @@ final class HilPeripheral {
 
   static List<int> _uint16(int value) => [value & 0xff, value >> 8 & 0xff];
 
+  /// Encodes a command's `uint16` delay. `0xffff` is excluded because the
+  /// five-byte operation faults ([_armOperationFault]) reserve it for their
+  /// disconnect delay, where it means "never disconnect"; the other delays
+  /// this encodes stop at `0xfffe` too, which no test comes near.
+  /// [requestDisconnect] does not use this: the disconnect command has no
+  /// sentinel, so `0xffff` is a real delay there.
   static int _durationMilliseconds(Duration value, String name) {
     final milliseconds = value.inMilliseconds;
     if (milliseconds < 0 || milliseconds >= 0xffff) {
