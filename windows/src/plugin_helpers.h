@@ -481,6 +481,16 @@ inline bool should_log_missing_connectable_interface() {
   return !logged.exchange(true);
 }
 
+// Whether the missing-interface warning for extended advertisements still has
+// to be logged. The interface is absent on every Windows 10 before 2004, so
+// logging it on each startScan would repeat the same message for the life of
+// the process. It is logged once, so a field log from such a host confirms that
+// the scan is running in legacy mode (#411).
+inline bool should_log_missing_extended_advertisements_interface() {
+  static std::atomic_bool logged{false};
+  return !logged.exchange(true);
+}
+
 inline const char *async_status_to_string(const AsyncStatus status) {
   switch (status) {
     case AsyncStatus::Started:
