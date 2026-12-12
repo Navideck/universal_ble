@@ -186,7 +186,7 @@ extension Error {
         Int64((self as NSError).code)
     }
 
-    /// Classification of a connection failure / unexpected disconnect from `CBError.Code`.
+    /// Classification of an unexpected disconnect from `CBError.Code`.
     var connectionErrorCode: UniversalBleErrorCode {
         let nsError = self as NSError
         guard nsError.domain == CBErrorDomain, let code = CBError.Code(rawValue: nsError.code) else {

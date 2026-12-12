@@ -956,8 +956,9 @@ private class BleCentralDarwin: NSObject, UniversalBlePlatformChannel, CBCentral
 
   public func centralManager(_: CBCentralManager, didFailToConnect peripheral: CBPeripheral, error: Error?) {
     clearRoutedPeripheral(peripheral)
+    // Every failed attempt is `connectionFailed`, as on Android. `nativeErrorCode` tells them apart.
     callbackChannel.onConnectionChanged(
-      deviceId: peripheral.uuid.uuidString, connected: false, error: error?.localizedDescription, errorCode: error?.connectionErrorCode, nativeErrorCode: error?.nativeCode
+      deviceId: peripheral.uuid.uuidString, connected: false, error: error?.localizedDescription ?? "Failed to connect", errorCode: .connectionFailed, nativeErrorCode: error?.nativeCode
     ) { _ in }
     cleanUpConnection(deviceId: peripheral.uuid.uuidString, peripheral: peripheral)
   }

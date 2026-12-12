@@ -1,4 +1,5 @@
 import 'package:flutter/services.dart';
+import 'package:universal_ble/src/models/ble_connection_change.dart';
 import 'package:universal_ble/src/universal_ble_exceptions.dart';
 import 'package:universal_ble/src/universal_ble.g.dart';
 
@@ -7,6 +8,9 @@ class UniversalBleErrorParser {
   static UniversalBleErrorCode getCode(dynamic error) {
     if (error is UniversalBleException) return error.code;
     if (error is UniversalBleErrorCode) return error;
+    if (error is BleConnectionChange) {
+      return error.errorCode ?? getCode(error.error);
+    }
 
     if (error is PlatformException) {
       int? errorCodeInt = int.tryParse((error).code);

@@ -1006,6 +1006,8 @@ The error parser automatically converts platform-specific error formats (strings
 
 When a peripheral refuses a characteristic or descriptor read/write, or a subscription, Android, Apple and Windows report the ATT error as the matching `UniversalBleErrorCode` (`insufficientEncryption`, `insufficientAuthentication`, `readNotPermitted`, ...) instead of a generic `failed`/`unknownError`. The raw native code is available in `UniversalBleException.details`. Service/characteristic discovery at connect time, and the Linux and Web backends, may still report a generic code.
 
+When a connection attempt fails and the platform reports it as a connection change, `connect` throws a `ConnectionException` with that change's `errorCode` and, when the change carries an error, holds the `BleConnectionChange` in `details`, so its `nativeErrorCode` is available too. Windows reports no code, so there the code is parsed from the message.
+
 ### Disconnected device
 
 A read, write, descriptor access or subscription to a device whose link is down fails right away with `UniversalBleErrorCode.deviceDisconnected`, instead of waiting for the request timeout or reaching the stack. On Android and Apple the same applies to MTU requests, service discovery and RSSI reads. This holds whether or not the connection was made with `autoConnect`, and it relies on the system reporting the disconnection: if it never does, the plugin cannot tell the link is down. Wait for the next connected event on `connectionStream` before issuing requests again; requests are not queued across the gap.

@@ -1,4 +1,5 @@
 import 'package:flutter/services.dart';
+import 'package:universal_ble/src/models/ble_connection_change.dart';
 import 'package:universal_ble/src/universal_ble.g.dart';
 import 'package:universal_ble/src/utils/universal_ble_error_parser.dart';
 
@@ -7,9 +8,19 @@ class UniversalBleException implements Exception {
   final UniversalBleErrorCode code;
   final String message;
 
-  /// Extra context for [code]. For a command cancelled by `disconnect` or
-  /// `clearQueue`, this is the canonical (lower-case) device id of the owner
-  /// whose command was cancelled; on Web it is the opaque id verbatim.
+  /// Extra context for [code]. Its type depends on the failure, so check it
+  /// before use:
+  ///
+  /// * A command cancelled by `disconnect` or `clearQueue`: the canonical
+  ///   (lower-case) device id of the owner whose command was cancelled, a
+  ///   [String]. On Web it is the opaque id verbatim.
+  /// * A read, write or subscription the peripheral refused: the raw native
+  ///   code, as a [String].
+  /// * A [ConnectionException] from a connection change that carries an error:
+  ///   that [BleConnectionChange].
+  ///
+  /// Other failures hold what the platform or the original error gave, if
+  /// anything.
   final dynamic details;
 
   UniversalBleException({
@@ -87,6 +98,8 @@ String _errorParser(dynamic error) {
     return error.message ?? error.details ?? error.code ?? 'Unknown error';
   } else if (error is String) {
     return error;
+  } else if (error is BleConnectionChange) {
+    return _errorParser(error.error);
   } else {
     return error.toString();
   }

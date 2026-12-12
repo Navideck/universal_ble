@@ -250,7 +250,11 @@ class UniversalBle {
   /// e.g. [AppleConnectionOptions] to get notified of connection events
   /// while the app is suspended. Ignored on other platforms.
   ///
-  /// Can throw `ConnectionException` or `PlatformException`.
+  /// Can throw `ConnectionException` or `PlatformException`. When the platform
+  /// reports the failure as a [BleConnectionChange], the `ConnectionException`
+  /// takes its `code` from [BleConnectionChange.errorCode] (or from the error
+  /// message where the platform reports no code) and holds the change in
+  /// `details`, so [BleConnectionChange.nativeErrorCode] is kept.
   static Future<void> connect(
     String deviceId, {
     Duration? timeout,
@@ -1077,7 +1081,7 @@ class UniversalBle {
       (e) {
         cancelSubscription();
         if (e.error != null) {
-          handleError(e.error);
+          handleError(e);
         } else {
           if (!completer.isCompleted) {
             completer.complete(e.isConnected);
