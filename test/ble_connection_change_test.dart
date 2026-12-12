@@ -124,12 +124,12 @@ void main() {
       );
     });
 
-    test('keeps the native code of an unclassified failure', () async {
+    test('keeps the native code that tells a deleted bond apart', () async {
       // Apple's didFailToConnect with CBError.peerRemovedPairingInformation.
       await expectConnectThrows(
         _FailedConnectPlatform('Peer removed pairing information',
-            UniversalBleErrorCode.unknownError, 14),
-        UniversalBleErrorCode.unknownError,
+            UniversalBleErrorCode.connectionFailed, 14),
+        UniversalBleErrorCode.connectionFailed,
       );
     });
 
