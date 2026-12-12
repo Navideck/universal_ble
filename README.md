@@ -48,7 +48,7 @@ Looking for Bluetooth Classic? Check [universal_bluetooth_classic](https://pub.d
 | :---------------------------- | :-----: | :-: | :---: | :-----: | :---: | :-: |
 | startScan/stopScan            |   ✔️    | ✔️  |  ✔️   |   ✔️    |  ✔️   | ✔️  |
 | connect/disconnect            |   ✔️    | ✔️  |  ✔️   |   ✔️    |  ✔️   | ✔️  |
-| autoConnect                   |   ✔️    | ✔️  |  ✔️   |   —    |  —   | —  |
+| autoConnect                   |   ✔️    | ✔️  |  ✔️   |   ✔️    |  —   | —  |
 | getSystemDevices              |   ✔️    | ✔️  |  ✔️   |   ✔️    |  ✔️   | —  |
 | discoverServices              |   ✔️    | ✔️  |  ✔️   |   ✔️    |  ✔️   | ✔️  |
 | read                          |   ✔️    | ✔️  |  ✔️   |   ✔️    |  ✔️   | ✔️  |
@@ -348,6 +348,8 @@ You can enable automatic reconnection by setting the `autoConnect` parameter to 
 ```dart
 await bleDevice.connect(autoConnect: true);
 ```
+
+On Windows the connection waits until the device is in range, and a lost link is re-established after the disconnect event. Windows drops notification subscriptions with the link, so subscribe again when the connection comes back. Windows has to know the device: it must be paired, or have been seen in a recent scan. Until it is, the attempt is retried every two seconds. `connect` can time out while the attempt goes on; call `disconnect` to stop it.
 
 While the link is down — after the plugin reports a disconnection and before the system reconnects the client — a read, write, descriptor access, subscription, MTU request, service discovery or RSSI read for that device fails right away instead of waiting for the request timeout (see [Disconnected device](#disconnected-device)).
 
