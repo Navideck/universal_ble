@@ -979,6 +979,11 @@ class UniversalBlePeripheralPlugin(
     internal fun handleConnectionStateChange(device: BluetoothDevice, status: Int, newState: Int) {
         when (newState) {
             BluetoothProfile.STATE_CONNECTED -> {
+                // Keep the peer in bluetoothDevicesMap even for outgoing central
+                // links so dual-role peer-to-peer devices can still receive
+                // peripheral notifications if they subscribe over the shared ACL
+                // link; updateCharacteristic filters targets by isSubscribed, so
+                // unsubscribed central-only peers are never notified.
                 synchronized(bluetoothDevicesMap) {
                     bluetoothDevicesMap[device.address] = device
                 }

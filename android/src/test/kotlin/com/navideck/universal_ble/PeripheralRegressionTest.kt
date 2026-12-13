@@ -1206,9 +1206,6 @@ internal class PeripheralRegressionTest {
         plugin.handleConnectionStateChange(device, BluetoothGatt.GATT_SUCCESS, BluetoothProfile.STATE_CONNECTED)
 
         Mockito.verify(server, Mockito.never()).connect(Mockito.any(), Mockito.anyBoolean())
-        // Kept in bluetoothDevicesMap so dual-role peer-to-peer links can still
-        // receive peripheral notifications if the remote subscribes; updateCharacteristic
-        // already filters targets by isSubscribed, so unsubscribed central peers are not notified.
         assertSame(device, plugin.field<MutableMap<String, BluetoothDevice>>("bluetoothDevicesMap")[deviceAddress])
     }
 
