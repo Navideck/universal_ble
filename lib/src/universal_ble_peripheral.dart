@@ -320,8 +320,12 @@ class UniversalBlePeripheral {
 
   /// Sets whether GATT server autoConnect should be enabled when a central connects.
   ///
-  /// On Android, controls whether `BluetoothGattServer.connect(device, autoConnect)`
-  /// uses `autoConnect: true` (the default) or `autoConnect: false`.
+  /// On Android, when `true` (the default), calls
+  /// `BluetoothGattServer.connect(device, true)` for incoming peripheral
+  /// connections (excluding outgoing central connections owned by this plugin)
+  /// so the OS can automatically reconnect them. When `false`,
+  /// `BluetoothGattServer.connect` is not called, avoiding server-side ACL link
+  /// holds and background reconnection requests.
   ///
   /// **Scope:** This setting only affects future connections; changing it does
   /// not cancel or alter background reconnection requests already registered

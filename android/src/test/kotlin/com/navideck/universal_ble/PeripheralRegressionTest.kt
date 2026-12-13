@@ -1109,4 +1109,140 @@ internal class PeripheralRegressionTest {
         Mockito.verify(peripheral).dispose()
         Mockito.verify(context).unregisterReceiver(Mockito.any())
     }
+
+    private fun UniversalBlePeripheralPlugin.capturePostedRunnables(): MutableList<Runnable> {
+        val posted = mutableListOf<Runnable>()
+        val handler = field<Handler>("handler")
+        Mockito.`when`(handler.post(Mockito.any(Runnable::class.java))).thenAnswer {
+            posted.add(it.getArgument(0))
+            true
+        }
+        return posted
+    }
+
+    private fun mockRemoteDevice(address: String = deviceAddress): BluetoothDevice {
+        val device = Mockito.mock(BluetoothDevice::class.java)
+        Mockito.`when`(device.address).thenReturn(address)
+        return device
+    }
+
+    // #408: setAutoConnect(false) must not call gattServer.connect(device, false),
+    // which pins the ACL link under server_if and can trigger rogue direct connects.
+    @Test fun autoConnectFalseDoesNotCallGattServerConnect() {
+        val server = Mockito.mock(BluetoothGattServer::class.java)
+        val plugin = peripheralPlugin(server)
+        plugin.runPostedRunnablesImmediately()
+        plugin.setAutoConnect(false)
+        val device = mockRemoteDevice()
+
+        plugin.handleConnectionStateChange(device, BluetoothGatt.GATT_SUCCESS, BluetoothProfile.STATE_CONNECTED)
+
+        Mockito.verify(server, Mockito.never()).connect(Mockito.any(), Mockito.anyBoolean())
+        assertSame(device, plugin.field<MutableMap<String, BluetoothDevice>>("bluetoothDevicesMap")[deviceAddress])
+        assertEquals(
+            listOf(listOf<Any?>(deviceAddress, true)),
+            plugin.callbackCalls("onConnectionStateChange").map { it.take(2) },
+        )
+    }
+
+    @Test fun autoConnectTrueCallsGattServerConnectWithTrue() {
+        val server = Mockito.mock(BluetoothGattServer::class.java)
+        val plugin = peripheralPlugin(server)
+        plugin.runPostedRunnablesImmediately()
+        plugin.setAutoConnect(true)
+        val device = mockRemoteDevice()
+
+        plugin.handleConnectionStateChange(device, BluetoothGatt.GATT_SUCCESS, BluetoothProfile.STATE_CONNECTED)
+
+        Mockito.verify(server).connect(device, true)
+        assertEquals(
+            listOf(listOf<Any?>(deviceAddress, true)),
+            plugin.callbackCalls("onConnectionStateChange").map { it.take(2) },
+        )
+    }
+
+    // #408: if the peer disconnects before the posted connect runnable runs,
+    // gattServer.connect must be skipped.
+    @Test fun autoConnectTrueSkipsConnectIfDeviceDisconnectedBeforePostRuns() {
+        val server = Mockito.mock(BluetoothGattServer::class.java)
+        val plugin = peripheralPlugin(server)
+        val posted = plugin.capturePostedRunnables()
+        plugin.setAutoConnect(true)
+        val device = mockRemoteDevice()
+
+        plugin.handleConnectionStateChange(device, BluetoothGatt.GATT_SUCCESS, BluetoothProfile.STATE_CONNECTED)
+        plugin.handleConnectionStateChange(device, BluetoothGatt.GATT_SUCCESS, BluetoothProfile.STATE_DISCONNECTED)
+        posted.forEach { it.run() }
+
+        Mockito.verify(server, Mockito.never()).connect(Mockito.any(), Mockito.anyBoolean())
+    }
+
+    // #408: if setAutoConnect(false) is called before the posted connect runnable
+    // runs, gattServer.connect must be skipped.
+    @Test fun autoConnectTrueSkipsConnectIfDisabledBeforePostRuns() {
+        val server = Mockito.mock(BluetoothGattServer::class.java)
+        val plugin = peripheralPlugin(server)
+        val posted = plugin.capturePostedRunnables()
+        plugin.setAutoConnect(true)
+        val device = mockRemoteDevice()
+
+        plugin.handleConnectionStateChange(device, BluetoothGatt.GATT_SUCCESS, BluetoothProfile.STATE_CONNECTED)
+        plugin.setAutoConnect(false)
+        posted.forEach { it.run() }
+
+        Mockito.verify(server, Mockito.never()).connect(Mockito.any(), Mockito.anyBoolean())
+    }
+
+    // Android delivers GATT server STATE_CONNECTED for outgoing central links
+    // owned by the same app. Even with autoConnect = true, gattServer.connect()
+    // must not be called for them or client disconnect() cannot drop the ACL link.
+    @Test fun autoConnectTrueSkipsConnectForOutgoingCentralConnection() {
+        val server = Mockito.mock(BluetoothGattServer::class.java)
+        val plugin = peripheralPlugin(server)
+        plugin.runPostedRunnablesImmediately()
+        plugin.setAutoConnect(true)
+        plugin.setField("isCentralConnection", { address: String -> address == deviceAddress })
+        val device = mockRemoteDevice()
+
+        plugin.handleConnectionStateChange(device, BluetoothGatt.GATT_SUCCESS, BluetoothProfile.STATE_CONNECTED)
+
+        Mockito.verify(server, Mockito.never()).connect(Mockito.any(), Mockito.anyBoolean())
+        assertSame(device, plugin.field<MutableMap<String, BluetoothDevice>>("bluetoothDevicesMap")[deviceAddress])
+    }
+
+    // If STATE_CONNECTED arrives on a binder thread before connect() publishes the
+    // client to gattRegistry, the re-check inside the main-thread post still sees
+    // it and skips gattServer.connect().
+    @Test fun autoConnectTrueSkipsConnectIfPeerBecomesCentralBeforePostRuns() {
+        val server = Mockito.mock(BluetoothGattServer::class.java)
+        val plugin = peripheralPlugin(server)
+        val posted = plugin.capturePostedRunnables()
+        plugin.setAutoConnect(true)
+        var centralRegistered = false
+        plugin.setField("isCentralConnection", { address: String -> centralRegistered && address == deviceAddress })
+        val device = mockRemoteDevice()
+
+        plugin.handleConnectionStateChange(device, BluetoothGatt.GATT_SUCCESS, BluetoothProfile.STATE_CONNECTED)
+        centralRegistered = true
+        posted.forEach { it.run() }
+
+        Mockito.verify(server, Mockito.never()).connect(Mockito.any(), Mockito.anyBoolean())
+    }
+
+    @Test fun gattRegistryHasClientCoversActiveAndClosingClients() {
+        val registry = GattRegistry()
+        val gatt = mockGatt(deviceAddress)
+
+        assertFalse(registry.hasClient(deviceAddress))
+
+        val client = registry.put(gatt)
+        assertTrue(registry.hasClient(deviceAddress))
+
+        registry.beginClose(client)
+        assertFalse(registry.isKnown(deviceAddress))
+        assertTrue(registry.hasClient(deviceAddress))
+
+        registry.finishClose(client)
+        assertFalse(registry.hasClient(deviceAddress))
+    }
 }

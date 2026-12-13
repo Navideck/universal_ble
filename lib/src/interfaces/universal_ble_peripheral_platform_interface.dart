@@ -101,8 +101,13 @@ abstract class UniversalBlePeripheralPlatform {
 
   Future<int?> getMaximumNotifyLength(String deviceId);
 
-  /// Sets whether `BluetoothGattServer.connect(device, autoConnect)` should be
-  /// invoked with autoConnect set to true when a central connects.
+  /// Sets whether `BluetoothGattServer.connect(device, true)` should be
+  /// invoked when an incoming central connects.
+  ///
+  /// When `false`, `BluetoothGattServer.connect` is not called, avoiding
+  /// server-side ACL link holds and background reconnection requests. Outgoing
+  /// central connections owned by this plugin are excluded regardless of this
+  /// setting.
   ///
   /// This setting only affects future connections; changing it does not alter
   /// or cancel background reconnection requests already registered with the

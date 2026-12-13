@@ -105,6 +105,10 @@ internal class GattRegistry {
 
     fun isKnown(deviceId: String): Boolean = active.containsKey(deviceId)
 
+    /** Whether any GATT client (active or still closing) is tracked for [deviceId]. */
+    fun hasClient(deviceId: String): Boolean =
+        active.containsKey(deviceId) || clients.values.any { it.address == deviceId }
+
     fun get(deviceId: String): GattClient =
         find(deviceId) ?: throw createFlutterError(
             UniversalBleErrorCode.DEVICE_NOT_FOUND,
