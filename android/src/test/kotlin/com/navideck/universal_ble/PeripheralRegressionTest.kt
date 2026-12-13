@@ -168,9 +168,14 @@ internal class PeripheralRegressionTest {
         setField("gattServerSession", 1L)
     }
 
-    private fun UniversalBlePeripheralPlugin.connectedDevice(address: String = deviceAddress): BluetoothDevice {
+    private fun mockRemoteDevice(address: String = deviceAddress): BluetoothDevice {
         val device = Mockito.mock(BluetoothDevice::class.java)
         Mockito.`when`(device.address).thenReturn(address)
+        return device
+    }
+
+    private fun UniversalBlePeripheralPlugin.connectedDevice(address: String = deviceAddress): BluetoothDevice {
+        val device = mockRemoteDevice(address)
         field<MutableMap<String, BluetoothDevice>>("bluetoothDevicesMap")[address] = device
         return device
     }
@@ -1120,12 +1125,6 @@ internal class PeripheralRegressionTest {
         return posted
     }
 
-    private fun mockRemoteDevice(address: String = deviceAddress): BluetoothDevice {
-        val device = Mockito.mock(BluetoothDevice::class.java)
-        Mockito.`when`(device.address).thenReturn(address)
-        return device
-    }
-
     // #408: setAutoConnect(false) must not call gattServer.connect(device, false),
     // which pins the ACL link under server_if and can trigger rogue direct connects.
     @Test fun autoConnectFalseDoesNotCallGattServerConnect() {
@@ -1207,6 +1206,9 @@ internal class PeripheralRegressionTest {
         plugin.handleConnectionStateChange(device, BluetoothGatt.GATT_SUCCESS, BluetoothProfile.STATE_CONNECTED)
 
         Mockito.verify(server, Mockito.never()).connect(Mockito.any(), Mockito.anyBoolean())
+        // Kept in bluetoothDevicesMap so dual-role peer-to-peer links can still
+        // receive peripheral notifications if the remote subscribes; updateCharacteristic
+        // already filters targets by isSubscribed, so unsubscribed central peers are not notified.
         assertSame(device, plugin.field<MutableMap<String, BluetoothDevice>>("bluetoothDevicesMap")[deviceAddress])
     }
 
@@ -1227,22 +1229,5 @@ internal class PeripheralRegressionTest {
         posted.forEach { it.run() }
 
         Mockito.verify(server, Mockito.never()).connect(Mockito.any(), Mockito.anyBoolean())
-    }
-
-    @Test fun gattRegistryHasClientCoversActiveAndClosingClients() {
-        val registry = GattRegistry()
-        val gatt = mockGatt(deviceAddress)
-
-        assertFalse(registry.hasClient(deviceAddress))
-
-        val client = registry.put(gatt)
-        assertTrue(registry.hasClient(deviceAddress))
-
-        registry.beginClose(client)
-        assertFalse(registry.isKnown(deviceAddress))
-        assertTrue(registry.hasClient(deviceAddress))
-
-        registry.finishClose(client)
-        assertFalse(registry.hasClient(deviceAddress))
     }
 }

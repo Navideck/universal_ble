@@ -106,8 +106,10 @@ abstract class UniversalBlePeripheralPlatform {
   ///
   /// When `false`, `BluetoothGattServer.connect` is not called, avoiding
   /// server-side ACL link holds and background reconnection requests. Outgoing
-  /// central connections owned by this plugin are excluded regardless of this
-  /// setting.
+  /// central connections owned by this plugin instance (the `FlutterEngine`
+  /// that made the connection) are excluded regardless of this setting;
+  /// multi-engine apps where another `FlutterEngine` opens client connections
+  /// should call `setAutoConnect(false)`.
   ///
   /// This setting only affects future connections; changing it does not alter
   /// or cancel background reconnection requests already registered with the
