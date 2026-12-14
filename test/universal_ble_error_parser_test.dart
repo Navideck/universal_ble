@@ -1,3 +1,4 @@
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:universal_ble/src/universal_ble.g.dart';
 import 'package:universal_ble/src/universal_ble_exceptions.dart';
@@ -60,6 +61,65 @@ void main() {
             'Request failed after the service became unreachable',
           ),
           UniversalBleErrorCode.unknownError,
+        );
+      });
+
+      test('classifies an uncaught Android throwable as pluginException', () {
+        final error = PlatformException(
+          code: 'NullPointerException',
+          message: 'java.lang.NullPointerException',
+          details: 'Cause: null, Stacktrace: java.lang.NullPointerException\n'
+              '\tat com.navideck.universal_ble.UniversalBlePlugin.connect(SourceFile:369)\n',
+        );
+
+        expect(
+          UniversalBleErrorParser.getCode(error),
+          UniversalBleErrorCode.pluginException,
+        );
+        final exception = UniversalBleException.fromError(error);
+        expect(exception.code, UniversalBleErrorCode.pluginException);
+        expect(exception.details, isA<PluginExceptionDetails>());
+        final details = exception.details as PluginExceptionDetails;
+        expect(details.exceptionClass, 'NullPointerException');
+        expect(
+          details.stackTrace,
+          contains('UniversalBlePlugin.connect'),
+        );
+      });
+
+      test('extracts an Apple throwable class from the message', () {
+        final error = PlatformException(
+          code: 'The operation could not be completed',
+          message: 'DecodingError',
+          details: 'Stacktrace: [0 Runner 0x0000000100 + 1]',
+        );
+
+        final details =
+            UniversalBleErrorParser.getPluginExceptionDetails(error);
+        expect(UniversalBleErrorParser.getCode(error),
+            UniversalBleErrorCode.pluginException);
+        expect(details?.exceptionClass, 'DecodingError');
+        expect(details?.stackTrace, '[0 Runner 0x0000000100 + 1]');
+      });
+
+      test('keeps unknown numeric codes as unknownError', () {
+        expect(
+          UniversalBleErrorParser.getCode(
+            PlatformException(code: '9999'),
+          ),
+          UniversalBleErrorCode.unknownError,
+        );
+      });
+
+      test('keeps mapped platform codes unchanged', () {
+        expect(
+          UniversalBleErrorParser.getCode(PlatformException(code: '6')),
+          UniversalBleErrorCode.bluetoothNotEnabled,
+        );
+        expect(
+          UniversalBleErrorParser.getCode(
+              PlatformException(code: 'channel-error')),
+          UniversalBleErrorCode.channelError,
         );
       });
     });

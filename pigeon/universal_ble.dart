@@ -899,4 +899,7 @@ enum UniversalBleErrorCode {
 
   // Web-specific errors
   webBluetoothGloballyDisabled,
+
+  // Plugin errors
+  pluginException,
 }

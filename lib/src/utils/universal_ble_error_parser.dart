@@ -15,8 +15,17 @@ class UniversalBleErrorParser {
     if (error is PlatformException) {
       int? errorCodeInt = int.tryParse((error).code);
       if (errorCodeInt != null) {
-        return UniversalBleErrorCode.values[errorCodeInt];
+        return errorCodeInt >= 0 &&
+                errorCodeInt < UniversalBleErrorCode.values.length
+            ? UniversalBleErrorCode.values[errorCodeInt]
+            : UniversalBleErrorCode.unknownError;
       }
+      // Pigeon reports an uncaught throwable from plugin code with a
+      // non-numeric code (the exception class name, or its description on
+      // Apple and Windows). Deliberate plugin errors carry a numeric enum
+      // value, so anything left over is the plugin's own code throwing.
+      return _parseStringErrorCode(error.code) ??
+          UniversalBleErrorCode.pluginException;
     }
 
     if (error is num) {
@@ -34,6 +43,50 @@ class UniversalBleErrorParser {
     }
 
     return UniversalBleErrorCode.unknownError;
+  }
+
+  /// Extracts structured details from a platform exception that represents an
+  /// uncaught exception in the plugin's own native code.
+  ///
+  /// Returns `null` when [error] is not a plugin exception. Pigeon puts the
+  /// exception class name in the code on Android and in the message on Apple,
+  /// and appends the plugin-side stack after a `Stacktrace:` marker in the
+  /// details.
+  static PluginExceptionDetails? getPluginExceptionDetails(dynamic error) {
+    if (error is! PlatformException) return null;
+    if (getCode(error) != UniversalBleErrorCode.pluginException) return null;
+
+    String? exceptionClass = _classLike(error.code);
+    if (exceptionClass == null) {
+      final message = error.message;
+      if (message != null && message != 'Error') {
+        exceptionClass = _classLike(message);
+      }
+    }
+
+    String? stackTrace;
+    final rawDetails = error.details;
+    if (rawDetails is String && rawDetails.isNotEmpty) {
+      const marker = 'Stacktrace: ';
+      final markerIndex = rawDetails.indexOf(marker);
+      if (markerIndex != -1) {
+        final trace = rawDetails.substring(markerIndex + marker.length).trim();
+        if (trace.isNotEmpty) stackTrace = trace;
+      }
+    }
+
+    return PluginExceptionDetails(
+      exceptionClass: exceptionClass,
+      stackTrace: stackTrace,
+    );
+  }
+
+  static String? _classLike(String value) {
+    final candidate = value.trim();
+    if (candidate.isEmpty) return null;
+    final isClassName =
+        RegExp(r'^[A-Za-z_][A-Za-z0-9_.$]*$').hasMatch(candidate);
+    return isClassName && candidate != 'Error' ? candidate : null;
   }
 
   /// Extracts the ATT error code from a BlueZ GATT failure message as a decimal

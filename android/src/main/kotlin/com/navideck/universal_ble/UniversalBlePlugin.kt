@@ -335,6 +335,11 @@ class UniversalBlePlugin : UniversalBlePlatformChannel, BluetoothGattCallback(),
         autoConnect: Boolean?,
         platformConfig: ConnectionPlatformConfig?,
     ) {
+        if (!isBluetoothAvailable()) throw createFlutterError(
+            UniversalBleErrorCode.BLUETOOTH_NOT_ENABLED,
+            "Bluetooth not enabled"
+        )
+
         platformConfig?.android?.closeGattOnDetach?.let { closeGattOnDetach = it }
 
         val shouldAutoConnect = autoConnect ?: false
@@ -371,6 +376,12 @@ class UniversalBlePlugin : UniversalBlePlatformChannel, BluetoothGattCallback(),
         } else {
             remoteDevice.connectGatt(context, shouldAutoConnect, this)
         }
+        // connectGatt() returns null when the GATT service is not up, which
+        // includes Bluetooth having been turned off after the check above.
+        if (gatt == null) throw createFlutterError(
+            UniversalBleErrorCode.BLUETOOTH_NOT_ENABLED,
+            "Bluetooth not enabled"
+        )
         gattRegistry.put(gatt, shouldAutoConnect)
         // The client this one replaces cannot report the new link, and its own
         // link is down (a connected or connecting one returned above), so tear
@@ -821,7 +832,7 @@ class UniversalBlePlugin : UniversalBlePlatformChannel, BluetoothGattCallback(),
                     gatt,
                     gatt.device.address,
                     gattCharacteristic.uuid.toString(),
-                    gattCharacteristic.service.uuid.toString(),
+                    gattCharacteristic.service?.uuid?.toString() ?: service,
                     callback
                 ),
                 issue = {
@@ -988,7 +999,7 @@ class UniversalBlePlugin : UniversalBlePlatformChannel, BluetoothGattCallback(),
                     gatt,
                     gatt.device.address,
                     gattCharacteristic.uuid.toString(),
-                    gattCharacteristic.service.uuid.toString(),
+                    gattCharacteristic.service?.uuid?.toString() ?: service,
                     callback
                 ),
                 issue = {
@@ -1184,7 +1195,7 @@ class UniversalBlePlugin : UniversalBlePlatformChannel, BluetoothGattCallback(),
                     gatt.device.address,
                     gattDescriptor.uuid.toString(),
                     gattCharacteristic.uuid.toString(),
-                    gattCharacteristic.service.uuid.toString(),
+                    gattCharacteristic.service?.uuid?.toString() ?: service,
                     callback
                 ),
                 issue = {
@@ -1230,7 +1241,7 @@ class UniversalBlePlugin : UniversalBlePlatformChannel, BluetoothGattCallback(),
                 it.deviceId == gatt.device.address &&
                 it.descriptorId == descriptor.uuid.toString() &&
                 it.characteristicId == descriptor.characteristic.uuid.toString() &&
-                it.serviceId == descriptor.characteristic.service.uuid.toString()
+                it.serviceId == descriptor.characteristic.service?.uuid?.toString()
         }
         if (future != null) {
             postToMainLooper {
@@ -1325,7 +1336,7 @@ class UniversalBlePlugin : UniversalBlePlatformChannel, BluetoothGattCallback(),
                     gatt.device.address,
                     gattDescriptor.uuid.toString(),
                     gattCharacteristic.uuid.toString(),
-                    gattCharacteristic.service.uuid.toString(),
+                    gattCharacteristic.service?.uuid?.toString() ?: service,
                     callback
                 ),
                 issue = {
@@ -1772,11 +1783,12 @@ class UniversalBlePlugin : UniversalBlePlatformChannel, BluetoothGattCallback(),
             }
         }
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+        val gatt = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
             device.connectGatt(context, false, callbackHandler, BluetoothDevice.TRANSPORT_LE)
         } else {
             device.connectGatt(context, false, callbackHandler)
         }
+        if (gatt == null) updateCallback(null)
     }
 
     /**

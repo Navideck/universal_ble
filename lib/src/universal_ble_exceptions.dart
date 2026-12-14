@@ -18,6 +18,9 @@ class UniversalBleException implements Exception {
   ///   code, as a [String].
   /// * A [ConnectionException] from a connection change that carries an error:
   ///   that [BleConnectionChange].
+  /// * A [UniversalBleErrorCode.pluginException]: a [PluginExceptionDetails]
+  ///   with the exception class and plugin-side stack, when the platform
+  ///   reported them.
   ///
   /// Other failures hold what the platform or the original error gave, if
   /// anything.
@@ -36,16 +39,42 @@ class UniversalBleException implements Exception {
   factory UniversalBleException.fromError(dynamic error) {
     String message = error.toString();
     dynamic details = error;
+    final code = UniversalBleErrorParser.getCode(error);
     if (error is PlatformException) {
       message = error.message ?? error.details?.toString() ?? error.code;
-      details = error.details;
+      details = code == UniversalBleErrorCode.pluginException
+          ? UniversalBleErrorParser.getPluginExceptionDetails(error)
+          : error.details;
     }
     return UniversalBleException(
-      code: UniversalBleErrorParser.getCode(error),
+      code: code,
       message: message,
       details: details,
     );
   }
+}
+
+/// Structured details of a [UniversalBleException] whose code is
+/// [UniversalBleErrorCode.pluginException].
+///
+/// The plugin's own native code threw an uncaught exception. The fields are
+/// populated when the platform reported them; either can be `null`.
+class PluginExceptionDetails {
+  const PluginExceptionDetails({
+    this.exceptionClass,
+    this.stackTrace,
+  });
+
+  /// The exception class or type name reported by the platform, for example
+  /// `NullPointerException` on Android or a Swift error type on Apple.
+  final String? exceptionClass;
+
+  /// The plugin-side stack trace, when the platform captured one.
+  final String? stackTrace;
+
+  @override
+  String toString() =>
+      'PluginExceptionDetails(exceptionClass: $exceptionClass, stackTrace: $stackTrace)';
 }
 
 /// Exception thrown when connection-related errors occur
@@ -60,7 +89,7 @@ class ConnectionException extends UniversalBleException {
       : this._(
           code: UniversalBleErrorParser.getCode(error),
           message: _errorParser(error),
-          details: error,
+          details: _exceptionDetails(error),
         );
 }
 
@@ -77,7 +106,7 @@ class PairingException extends UniversalBleException {
       : this._(
           code: UniversalBleErrorParser.getCode(error),
           message: _errorParser(error),
-          details: error,
+          details: _exceptionDetails(error),
         );
 }
 
@@ -88,6 +117,15 @@ class WebBluetoothGloballyDisabled extends UniversalBleException {
     required super.message,
     super.details,
   });
+}
+
+dynamic _exceptionDetails(dynamic error) {
+  if (error is PlatformException &&
+      UniversalBleErrorParser.getCode(error) ==
+          UniversalBleErrorCode.pluginException) {
+    return UniversalBleErrorParser.getPluginExceptionDetails(error);
+  }
+  return error;
 }
 
 /// Legacy error parser for backward compatibility

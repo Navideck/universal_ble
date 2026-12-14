@@ -303,7 +303,8 @@ enum UniversalBleErrorCode {
   alreadyUnpaired,
   scanFailed,
   stoppingScanInProgress,
-  webBluetoothGloballyDisabled;
+  webBluetoothGloballyDisabled,
+  pluginException;
 }
 
 /// Shared models & enums
