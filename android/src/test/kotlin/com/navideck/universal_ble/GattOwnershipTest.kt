@@ -102,4 +102,22 @@ internal class GattOwnershipTest {
 
         assertEquals(UniversalBleErrorCode.DEVICE_NOT_FOUND.raw.toString(), error.code)
     }
+
+    @Test
+    fun hasClientCoversActiveAndClosingClients() {
+        val registry = GattRegistry()
+        val gatt = mockGatt(address)
+
+        assertFalse(registry.hasClient(address))
+
+        val client = registry.put(gatt)
+        assertTrue(registry.hasClient(address))
+
+        registry.beginClose(client)
+        assertFalse(registry.isKnown(address))
+        assertTrue(registry.hasClient(address))
+
+        registry.finishClose(client)
+        assertFalse(registry.hasClient(address))
+    }
 }

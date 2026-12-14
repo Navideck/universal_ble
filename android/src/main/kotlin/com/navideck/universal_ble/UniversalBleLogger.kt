@@ -7,6 +7,8 @@ import java.util.Locale
 
 object UniversalBleLogger {
     private const val TAG = "UniversalBle"
+    // JVM unit tests rely on the NONE default (android.util.Log is unmocked);
+    // any test that changes the log level must restore it to NONE in teardown.
     private var currentLogLevel: BleLogLevel = BleLogLevel.NONE
     private val timeFormatter = SimpleDateFormat("HH:mm:ss.SSS", Locale.US)
 

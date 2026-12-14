@@ -123,7 +123,11 @@ class UniversalBlePlugin : UniversalBlePlatformChannel, BluetoothGattCallback(),
         peripheralPlugin = UniversalBlePeripheralPlugin(
             flutterPluginBinding.applicationContext,
             bluetoothManager,
-            flutterPluginBinding.binaryMessenger
+            flutterPluginBinding.binaryMessenger,
+            // Scoped to this FlutterEngine's GattRegistry; multi-engine apps
+            // where another engine opens GATT client links should call
+            // UniversalBlePeripheral.setAutoConnect(false).
+            isCentralConnection = { gattRegistry.hasClient(it) },
         )
         UniversalBlePeripheralChannel.setUp(flutterPluginBinding.binaryMessenger, peripheralPlugin)
         callbackChannel = UniversalBleCallbackChannel(flutterPluginBinding.binaryMessenger)

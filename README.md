@@ -1434,14 +1434,16 @@ discovery-progress bookkeeping.
 
 ### Android GATT Server Auto-Reconnection
 
-On Android, the `GattServer` automatically attempts to connect to centrals that connect to it, keeping an internal OS whitelist entry to reconnect in the background if the peer disconnects. To disable this behavior:
+On Android, the `GattServer` automatically calls `BluetoothGattServer.connect(device, true)` for incoming centrals that connect to it, keeping an internal OS acceptlist entry to reconnect in the background if the peer disconnects. Outgoing GATT client connections owned by the same plugin instance (the `FlutterEngine` that opened the link) are excluded automatically so `UniversalBle.disconnect()` can release the LE ACL link even when `autoConnect` is enabled.
+
+To disable server-side auto-reconnection completely (for example, to prevent background reconnects to incoming centrals, or in multi-engine apps where another `FlutterEngine` opens outgoing GATT client connections):
 
 ```dart
 await UniversalBlePeripheral.setAutoConnect(false);
 ```
 
 > [!NOTE]
-> `setAutoConnect` only affects **future** connections. It does not cancel or unregister background reconnection requests already registered with Android's Bluetooth stack for previously connected peers. Call this before clients connect if auto-reconnection should be disabled. No-op on other platforms.
+> `setAutoConnect` only affects **future** connections. When `false`, `BluetoothGattServer.connect` is not called, avoiding server-side ACL link holds and background reconnection requests; it does not cancel requests already registered for previously connected peers. Call this before clients connect if auto-reconnection should be disabled. No-op on other platforms.
 
 ## Device ID & UUID Formats
 

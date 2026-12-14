@@ -60,6 +60,7 @@ class UniversalBlePeripheralPlugin(
     private val applicationContext: Context,
     private val bluetoothManager: BluetoothManager,
     messenger: BinaryMessenger,
+    private val isCentralConnection: ((String) -> Boolean)? = null,
 ) : UniversalBlePeripheralChannel {
     private var activity: Activity? = null
     private val callback = UniversalBlePeripheralCallback(messenger)
@@ -899,7 +900,7 @@ class UniversalBlePeripheralPlugin(
     }
 
     private fun onConnectionUpdate(device: BluetoothDevice, status: Int, newState: Int) {
-        Log.e(TAG, "onConnectionStateChange: $status -> $newState")
+        UniversalBleLogger.logDebug("Peripheral onConnectionStateChange: ${device.address} $status -> $newState")
         handler.post {
             callback.onConnectionStateChange(
                 device.address,
@@ -961,25 +962,57 @@ class UniversalBlePeripheralPlugin(
         }
     }
 
+    /**
+     * Handles [BluetoothGattServerCallback.onConnectionStateChange]. Internal so
+     * unit tests can drive connection transitions on the JVM.
+     *
+     * Android delivers this callback to every open [BluetoothGattServer] for
+     * every BLE ACL link on the device, including outgoing GATT client
+     * connections owned by this app. Calling `gattServer.connect(device, false)`
+     * passes `isDirect = true` to the stack, pinning the ACL link under
+     * `server_if` indefinitely (preventing client `disconnect()` from dropping
+     * the link) and risking rogue outgoing direct connections after a fast
+     * disconnect (#408). Only call `gattServer.connect(device, true)` when
+     * `autoConnect` is enabled and the peer is not an outgoing central
+     * connection tracked by this plugin.
+     */
+    internal fun handleConnectionStateChange(device: BluetoothDevice, status: Int, newState: Int) {
+        when (newState) {
+            BluetoothProfile.STATE_CONNECTED -> {
+                // Keep the peer in bluetoothDevicesMap even for outgoing central
+                // links so dual-role peer-to-peer devices can still receive
+                // peripheral notifications if they subscribe over the shared ACL
+                // link; updateCharacteristic filters targets by isSubscribed, so
+                // unsubscribed central-only peers are never notified.
+                synchronized(bluetoothDevicesMap) {
+                    bluetoothDevicesMap[device.address] = device
+                }
+                if (autoConnect && isCentralConnection?.invoke(device.address) != true) {
+                    handler.post {
+                        val stillConnected = synchronized(bluetoothDevicesMap) {
+                            bluetoothDevicesMap[device.address] != null
+                        }
+                        if (autoConnect && stillConnected && isCentralConnection?.invoke(device.address) != true) {
+                            gattServer?.connect(device, true)
+                        }
+                    }
+                }
+                onConnectionUpdate(device, status, newState)
+            }
+
+            BluetoothProfile.STATE_DISCONNECTED -> {
+                synchronized(bluetoothDevicesMap) {
+                    bluetoothDevicesMap.remove(device.address)
+                }
+                onConnectionUpdate(device, status, newState)
+            }
+        }
+    }
+
     private val gattServerCallback = object : BluetoothGattServerCallback() {
         override fun onConnectionStateChange(device: BluetoothDevice, status: Int, newState: Int) {
             super.onConnectionStateChange(device, status, newState)
-            when (newState) {
-                BluetoothProfile.STATE_CONNECTED -> {
-                    synchronized(bluetoothDevicesMap) {
-                        bluetoothDevicesMap[device.address] = device
-                    }
-                    handler.post { gattServer?.connect(device, autoConnect) }
-                    onConnectionUpdate(device, status, newState)
-                }
-
-                BluetoothProfile.STATE_DISCONNECTED -> {
-                    synchronized(bluetoothDevicesMap) {
-                        bluetoothDevicesMap.remove(device.address)
-                    }
-                    onConnectionUpdate(device, status, newState)
-                }
-            }
+            handleConnectionStateChange(device, status, newState)
         }
 
         override fun onMtuChanged(device: BluetoothDevice?, mtu: Int) {
