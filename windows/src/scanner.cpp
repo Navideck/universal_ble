@@ -40,17 +40,31 @@ std::optional<FlutterError> UniversalBlePlugin::StartScan(
     // delivers are told apart (scan_watcher_).
     bluetooth_le_watcher_ = BluetoothLEAdvertisementWatcher();
     bluetooth_le_watcher_.ScanningMode(BluetoothLEScanningMode::Active);
-    // AllowExtendedAdvertisements needs Windows 10 2004 (UniversalApiContract
-    // v10) and a Bluetooth 5 adapter. Without them, scans see legacy
-    // advertisements only.
-    try {
-      bluetooth_le_watcher_.AllowExtendedAdvertisements(true);
-    } catch (const hresult_error &err) {
+    // AllowExtendedAdvertisements lives on the secondary interface
+    // IBluetoothLEAdvertisementWatcher2, added in Windows 10 2004
+    // (UniversalApiContract v10). C++/WinRT reaches it through `require`, whose
+    // conversion is noexcept: on 1903/1909 the failed QueryInterface leaves a
+    // null object, and the call then faults on a null vtable. That access
+    // violation is an SEH exception, so the catch below never sees it and the
+    // process dies (#411). The interface is queried explicitly instead, as the
+    // advertisement callback does for
+    // IBluetoothLEAdvertisementReceivedEventArgs2 (#373). Without it, the scan
+    // sees legacy advertisements only.
+    if (const auto watcher2 =
+            bluetooth_le_watcher_.try_as<IBluetoothLEAdvertisementWatcher2>()) {
+      try {
+        watcher2.AllowExtendedAdvertisements(true);
+      } catch (const hresult_error &err) {
+        UniversalBleLogger::LogWarning(
+            "Extended advertisements unavailable hr=" +
+            std::to_string(err.code()) + " msg=" + to_string(err.message()));
+      } catch (...) {
+        log_and_swallow_unknown("StartScan AllowExtendedAdvertisements");
+      }
+    } else if (should_log_missing_extended_advertisements_interface()) {
       UniversalBleLogger::LogWarning(
-          "Extended advertisements unavailable hr=" +
-          std::to_string(err.code()) + " msg=" + to_string(err.message()));
-    } catch (...) {
-      log_and_swallow_unknown("StartScan AllowExtendedAdvertisements");
+          "IBluetoothLEAdvertisementWatcher2 unavailable; scanning with "
+          "legacy advertisements only (#411)");
     }
     bluetooth_le_watcher_received_token_ = bluetooth_le_watcher_.Received(
         Guarded([this](const BluetoothLEAdvertisementWatcher &sender,

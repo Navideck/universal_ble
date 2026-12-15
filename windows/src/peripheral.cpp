@@ -686,7 +686,11 @@ fire_and_forget UniversalBlePlugin::PeripheralSubscribedClientsChanged(
           const auto device_info = co_await Unleased(
               plugin, DeviceInformation::CreateFromIdAsync(
                           client.Session().DeviceId().Id()));
-          device_name = winrt::to_string(device_info.Name());
+          // Null when Windows no longer knows the client's device, which can
+          // happen while it disconnects. Calling Name() on it would fault, as
+          // no exception guards the dereference.
+          if (device_info != nullptr)
+            device_name = winrt::to_string(device_info.Name());
         } catch (const PluginGone &) {
           co_return;
         } catch (...) {
