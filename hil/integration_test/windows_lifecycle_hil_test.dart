@@ -35,14 +35,16 @@ void main() {
     tearDown(() async {
       if (!setupSucceeded) return;
       setupSucceeded = false;
-      // Fixture commands go over the connection. The reset ends an
-      // advertising pause and removes the HID service.
-      if (await UniversalBle.getConnectionState(peripheral.deviceId) !=
-          BleConnectionState.connected) {
-        await peripheral.reconnect();
+      // The reset ends an advertising pause and removes the HID service.
+      try {
+        if (await UniversalBle.getConnectionState(peripheral.deviceId) !=
+            BleConnectionState.connected) {
+          await peripheral.reconnect();
+        }
+        await peripheral.reset();
+      } finally {
+        await peripheral.dispose();
       }
-      await peripheral.reset();
-      await peripheral.close();
     });
 
     testWidgets(

@@ -13,6 +13,7 @@
 #include <string_view>
 
 #include "enum_parser.h"
+#include "gatt_discovery_policy.h"
 #include "generated/universal_ble.g.h"
 #include "helper/universal_ble_logger.h"
 #include "helper/utils.h"
@@ -193,6 +194,34 @@ IAsyncOperation<Result> BoundedAsync(
   co_return operation.GetResults();
 }
 
+// Explicitly share the service so a cached characteristic does not prevent
+// another service object from opening to look up a different characteristic.
+// False when the service is denied to this app (see classify_open_status). A
+// service removed after it was listed throws ERROR_FILE_NOT_FOUND, which
+// discovery treats as a service change and runs again, and a lookup treats as
+// that service instance gone and tries the others.
+inline IAsyncOperation<bool> OpenSharedGattService(
+    GattDeviceService service,
+    Deadline deadline = std::chrono::steady_clock::now() + kGattQueryLimit) {
+  const auto status = co_await BoundedAsync(
+      service.OpenAsync(GattSharingMode::SharedReadAndWrite), deadline);
+  switch (classify_open_status(status)) {
+  case GattOpenAction::kQuery:
+    co_return true;
+  case GattOpenAction::kSkipDenied:
+    co_return false;
+  case GattOpenAction::kGone:
+    throw hresult_error(HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND),
+                        L"The GATT service was removed");
+  case GattOpenAction::kFail:
+  default:
+    throw create_flutter_error(
+        UniversalBleErrorCode::kFailed,
+        "GattDeviceService::OpenAsync failed with status " +
+            std::to_string(static_cast<int>(status)));
+  }
+}
+
 // A service UUID can occur more than once; its instances are searched in
 // handle order, and the first that has the characteristic wins, as does the
 // first match when the characteristic UUID occurs more than once. Windows
@@ -223,6 +252,22 @@ LookupCharacteristicAsync(BluetoothLEDevice device, std::string service_uuid,
       continue;
     }
     for (const auto &service : services.Services()) {
+      bool opened = false;
+      try {
+        opened = co_await OpenSharedGattService(service, deadline);
+      } catch (const hresult_error &err) {
+        if (err.code() == HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND)) {
+          // The service was removed after it was listed. Try the other
+          // instances, then let the next cache mode query the device again.
+          continue;
+        }
+        throw;
+      }
+      if (!opened) {
+        out->error = create_flutter_error_from_gatt_communication_status(
+            GattCommunicationStatus::AccessDenied);
+        co_return;
+      }
       const auto characteristics =
           co_await BoundedAsync(service.GetCharacteristicsForUuidAsync(
                                     characteristic_guid, mode),

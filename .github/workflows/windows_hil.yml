@@ -21,12 +21,13 @@ on:
   workflow_dispatch:
     inputs:
       test_group:
-        description: Test group to run (all includes baseline and fault insertion tests)
+        description: Test group to run (all includes baseline, Windows, and fault insertion tests)
         type: choice
         default: all
         options:
           - all
           - baseline
+          - windows
           - connection-discovery
           - gatt-operations
           - notifications-indications
@@ -57,11 +58,11 @@ jobs:
     runs-on:
       group: windows-hil
       labels: [self-hosted, Windows, X64, universal-ble-hil]
-    # Per-group budgets below total 180 minutes when every group is selected;
+    # Per-group budgets below total 210 minutes when every group is selected;
     # app preparation (15), the warm build (25) and the flash (10) add 50 more
     # at their own caps, so this covers the worst case. It does not include the
     # time an environment reviewer takes to approve the deployment.
-    timeout-minutes: 240
+    timeout-minutes: 300
     defaults:
       run:
         shell: pwsh
@@ -70,8 +71,8 @@ jobs:
       HIL_DEVICE_ID: ${{ vars.HIL_DEVICE_ID }}
       HIL_JLINK_SERIAL: ${{ vars.HIL_JLINK_SERIAL }}
       # Update these together when the Flutter harness needs new firmware.
-      HIL_FIRMWARE_TAG: 'v0.3'
-      HIL_FIRMWARE_SHA256: 'e6cc6de3d1c397a49fce132b65e807f90570aa97f9b7aa1d2e4ea7c8f3da07b3'
+      HIL_FIRMWARE_TAG: 'v0.4'
+      HIL_FIRMWARE_SHA256: '9de09a9745df9dfc922fa2aad307898453885d6a315444b0f600c169a2efb7db'
 
     steps:
       - name: Create log directory for this attempt
@@ -188,6 +189,7 @@ jobs:
       # per-test bounds add up to 34 minutes: four 4-minute sweep bodies (one of
       # which four generated tests reuse) plus a 6-minute seed replay.
       #   baseline                  20 min
+      #   windows                   30 min
       #   connection-discovery      30 min
       #   gatt-operations           30 min
       #   notifications-indications 30 min
@@ -201,6 +203,14 @@ jobs:
         continue-on-error: true
         run: |
           pwsh -NoProfile -NonInteractive -ExecutionPolicy Bypass -File ./run_windows_hil_group.ps1 -Group baseline -TimeoutSeconds 1200
+          exit $LASTEXITCODE
+
+      - name: 'Windows-specific suites'
+        id: windows
+        if: contains(fromJSON('["all", "windows"]'), inputs.test_group || 'all')
+        continue-on-error: true
+        run: |
+          pwsh -NoProfile -NonInteractive -ExecutionPolicy Bypass -File ./run_windows_hil_group.ps1 -Group windows -TimeoutSeconds 1800
           exit $LASTEXITCODE
 
       - name: 'Fault insertion tests: connection and discovery'
@@ -246,6 +256,7 @@ jobs:
       - name: Fail if any selected test group failed
         if: >
           steps.baseline.outcome == 'failure' ||
+          steps.windows.outcome == 'failure' ||
           steps.connection-discovery.outcome == 'failure' ||
           steps.gatt-operations.outcome == 'failure' ||
           steps.notifications-indications.outcome == 'failure' ||
