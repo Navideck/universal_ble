@@ -1,7 +1,25 @@
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:universal_ble/src/universal_ble.g.dart';
-import 'package:universal_ble/src/universal_ble_exceptions.dart';
 import 'package:universal_ble/src/utils/universal_ble_error_parser.dart';
+import 'package:universal_ble/universal_ble.dart';
+
+import 'universal_ble_test_mock.dart';
+
+class _FailingConnectPlatform extends UniversalBlePlatformMock {
+  _FailingConnectPlatform(this.error);
+
+  final Object error;
+
+  @override
+  Future<void> connect(
+    String deviceId, {
+    bool autoConnect = false,
+    Duration? connectionTimeout,
+    ConnectionPlatformConfig? platformConfig,
+  }) async {
+    throw error;
+  }
+}
 
 void main() {
   group(UniversalBleErrorParser, () {
@@ -60,6 +78,150 @@ void main() {
             'Request failed after the service became unreachable',
           ),
           UniversalBleErrorCode.unknownError,
+        );
+      });
+
+      test('classifies an uncaught Android throwable as pluginException', () {
+        final error = PlatformException(
+          code: 'NullPointerException',
+          message: 'java.lang.NullPointerException',
+          details: 'Cause: null, Stacktrace: java.lang.NullPointerException\n'
+              '\tat com.navideck.universal_ble.UniversalBlePlugin.connect(SourceFile:369)\n',
+        );
+
+        expect(
+          UniversalBleErrorParser.getCode(error),
+          UniversalBleErrorCode.pluginException,
+        );
+        final exception = UniversalBleException.fromError(error);
+        expect(exception.code, UniversalBleErrorCode.pluginException);
+        expect(exception.details, isA<PluginExceptionDetails>());
+        final details = exception.details as PluginExceptionDetails;
+        expect(details.exceptionClass, 'NullPointerException');
+        expect(
+          details.stackTrace,
+          contains('UniversalBlePlugin.connect'),
+        );
+      });
+
+      test('extracts an Apple throwable class from the message', () {
+        final error = PlatformException(
+          code: 'The operation could not be completed',
+          message: 'DecodingError',
+          details: 'Stacktrace: [0 Runner 0x0000000100 + 1]',
+        );
+
+        final details =
+            UniversalBleErrorParser.getPluginExceptionDetails(error);
+        expect(UniversalBleErrorParser.getCode(error),
+            UniversalBleErrorCode.pluginException);
+        expect(details?.exceptionClass, 'DecodingError');
+        expect(details?.stackTrace, '[0 Runner 0x0000000100 + 1]');
+      });
+
+      test('keeps unknown numeric codes as unknownError', () {
+        expect(
+          UniversalBleErrorParser.getCode(
+            PlatformException(code: '9999'),
+          ),
+          UniversalBleErrorCode.unknownError,
+        );
+      });
+
+      test('keeps mapped platform codes unchanged', () {
+        expect(
+          UniversalBleErrorParser.getCode(PlatformException(code: '6')),
+          UniversalBleErrorCode.bluetoothNotEnabled,
+        );
+        expect(
+          UniversalBleErrorParser.getCode(
+              PlatformException(code: 'channel-error')),
+          UniversalBleErrorCode.channelError,
+        );
+      });
+
+      test('keeps deliberate non-numeric platform errors unknown', () {
+        for (final error in [
+          PlatformException(
+            code: 'invalid-arguments',
+            message: 'Malformed characteristic',
+          ),
+          PlatformException(
+            code: 'not-found',
+            message: 'Service not found',
+          ),
+          PlatformException(
+            code: 'ambiguous-characteristic',
+            message: 'Characteristic UUID exists in multiple services',
+          ),
+          PlatformException(
+            code: 'service-add-failed',
+            message: 'Service already exists',
+          ),
+          PlatformException(
+            code: 'bluetooth-advertise-permission-denied',
+            message: 'Bluetooth advertise permission denied',
+          ),
+        ]) {
+          expect(
+            UniversalBleErrorParser.getCode(error),
+            UniversalBleErrorCode.unknownError,
+            reason: error.code,
+          );
+        }
+      });
+
+      test('classifies an uncaught Windows native exception', () {
+        final error = PlatformException(
+          code: 'std::bad_alloc',
+          message: 'Error',
+        );
+        expect(
+          UniversalBleErrorParser.getCode(error),
+          UniversalBleErrorCode.pluginException,
+        );
+      });
+    });
+
+    group('connection exception', () {
+      test('keeps pluginException details when wrapping a plugin exception',
+          () async {
+        final platformError = PlatformException(
+          code: 'NullPointerException',
+          message: 'java.lang.NullPointerException',
+          details: 'Cause: null, Stacktrace: java.lang.NullPointerException\n'
+              '\tat com.navideck.universal_ble.UniversalBlePlugin.connect(SourceFile:369)\n',
+        );
+        UniversalBle.setInstance(
+          _FailingConnectPlatform(
+              UniversalBleException.fromError(platformError)),
+        );
+
+        await expectLater(
+          UniversalBle.connect(
+            'AA:BB:CC:DD:EE:FF',
+            timeout: const Duration(milliseconds: 200),
+          ),
+          throwsA(
+            isA<ConnectionException>()
+                .having(
+                  (e) => e.code,
+                  'code',
+                  UniversalBleErrorCode.pluginException,
+                )
+                .having(
+                  (e) => e.message,
+                  'message',
+                  'java.lang.NullPointerException',
+                )
+                .having(
+                    (e) => e.details, 'details', isA<PluginExceptionDetails>())
+                .having(
+                  (e) => (e.details as PluginExceptionDetails).exceptionClass,
+                  'exceptionClass',
+                  'NullPointerException',
+                ),
+          ),
         );
       });
     });

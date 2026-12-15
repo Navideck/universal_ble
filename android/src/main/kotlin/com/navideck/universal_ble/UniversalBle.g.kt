@@ -485,7 +485,8 @@ enum class UniversalBleErrorCode(val raw: Int) {
   ALREADY_UNPAIRED(57),
   SCAN_FAILED(58),
   STOPPING_SCAN_IN_PROGRESS(59),
-  WEB_BLUETOOTH_GLOBALLY_DISABLED(60);
+  WEB_BLUETOOTH_GLOBALLY_DISABLED(60),
+  PLUGIN_EXCEPTION(61);
 
   companion object {
     fun ofRaw(raw: Int): UniversalBleErrorCode? {

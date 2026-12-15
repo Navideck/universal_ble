@@ -383,6 +383,7 @@ enum UniversalBleErrorCode: Int, CaseIterable {
   case scanFailed = 58
   case stoppingScanInProgress = 59
   case webBluetoothGloballyDisabled = 60
+  case pluginException = 61
 }
 
 /// Shared models & enums

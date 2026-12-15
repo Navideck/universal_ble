@@ -409,6 +409,88 @@ internal class GattCallbackCompletionTest {
     }
 
     @Test
+    fun operationsCompleteWhenTheCallbackCharacteristicHasNoService() {
+        val plugin = pluginWithInlineLooper()
+        val reads = mutableListOf<Result<ByteArray>>()
+        val writes = mutableListOf<Result<Unit>>()
+        val descriptorReads = mutableListOf<Result<ByteArray>>()
+        val descriptorWrites = mutableListOf<Result<Unit>>()
+        val characteristic = mockCharacteristic(serviceUuid, charUuid)
+        Mockito.`when`(characteristic.service).thenReturn(null)
+        Mockito.`when`(characteristic.properties).thenReturn(
+            BluetoothGattCharacteristic.PROPERTY_READ or
+                BluetoothGattCharacteristic.PROPERTY_WRITE,
+        )
+        val descriptorUuid = "00002901-0000-1000-8000-00805f9b34fb"
+        val descriptor = mockDescriptor(characteristic, descriptorUuid)
+        Mockito.`when`(characteristic.getDescriptor(UUID.fromString(descriptorUuid)))
+            .thenReturn(descriptor)
+        val gatt = mockGattWithService(characteristic)
+        Mockito.`when`(gatt.readCharacteristic(characteristic)).thenReturn(true)
+        Mockito.`when`(gatt.writeCharacteristic(characteristic)).thenReturn(true)
+        Mockito.`when`(gatt.readDescriptor(descriptor)).thenReturn(true)
+        Mockito.`when`(gatt.writeDescriptor(descriptor)).thenReturn(true)
+        plugin.attachConnectedGatt(gatt)
+
+        plugin.readValue(deviceAddress, serviceUuid.toString(), charUuid.toString()) {
+            reads.add(it)
+        }
+        plugin.onCharacteristicRead(
+            gatt,
+            characteristic,
+            byteArrayOf(0x2A),
+            BluetoothGatt.GATT_SUCCESS,
+        )
+        assertEquals(1, reads.size, "a null-service read callback must complete its request")
+        assertTrue(reads.single().isSuccess)
+
+        plugin.writeValue(
+            deviceAddress,
+            serviceUuid.toString(),
+            charUuid.toString(),
+            byteArrayOf(0x2A),
+            BleOutputProperty.WITH_RESPONSE,
+        ) { writes.add(it) }
+        plugin.onCharacteristicWrite(gatt, characteristic, BluetoothGatt.GATT_SUCCESS)
+        assertEquals(1, writes.size, "a null-service write callback must complete its request")
+        assertTrue(writes.single().isSuccess)
+
+        plugin.readDescriptorValue(
+            deviceAddress,
+            serviceUuid.toString(),
+            charUuid.toString(),
+            descriptorUuid,
+        ) { descriptorReads.add(it) }
+        plugin.onDescriptorRead(
+            gatt,
+            descriptor,
+            BluetoothGatt.GATT_SUCCESS,
+            byteArrayOf(0x2A),
+        )
+        assertEquals(
+            1,
+            descriptorReads.size,
+            "a null-service descriptor read callback must complete its request",
+        )
+        assertTrue(descriptorReads.single().isSuccess)
+
+        plugin.writeDescriptorValue(
+            deviceAddress,
+            serviceUuid.toString(),
+            charUuid.toString(),
+            descriptorUuid,
+            byteArrayOf(0x2A),
+        ) { descriptorWrites.add(it) }
+        plugin.onDescriptorWrite(gatt, descriptor, BluetoothGatt.GATT_SUCCESS)
+        assertEquals(
+            1,
+            descriptorWrites.size,
+            "a null-service descriptor write callback must complete its request",
+        )
+        assertTrue(descriptorWrites.single().isSuccess)
+    }
+
+    @Test
     fun rejectedReadLeavesNoPendingFuture() {
         val plugin = plugin()
         val reads = mutableListOf<Result<ByteArray>>()

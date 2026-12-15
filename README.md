@@ -1008,6 +1008,8 @@ When a peripheral refuses a characteristic or descriptor read/write, or a subscr
 
 When a connection attempt fails and the platform reports it as a connection change, `connect` throws a `ConnectionException` with that change's `errorCode` and, when the change carries an error, holds the `BleConnectionChange` in `details`, so its `nativeErrorCode` is available too. Windows reports no code, so there the code is parsed from the message.
 
+When the plugin's own native code throws an uncaught exception, the error has code `pluginException` instead of being misreported as `unknownError`, whose meaning remains a platform failure that could not be classified. Its `details` is a `PluginExceptionDetails` with the exception class (`exceptionClass`) and the plugin-side stack trace (`stackTrace`) when the platform reported them. Check `e.code == UniversalBleErrorCode.pluginException` to tell an internal plugin fault apart from a Bluetooth stack error instead of matching message text.
+
 ### Disconnected device
 
 A read, write, descriptor access or subscription to a device whose link is down fails right away with `UniversalBleErrorCode.deviceDisconnected`, instead of waiting for the request timeout or reaching the stack. On Android and Apple the same applies to MTU requests, service discovery and RSSI reads. This holds whether or not the connection was made with `autoConnect`, and it relies on the system reporting the disconnection: if it never does, the plugin cannot tell the link is down. Wait for the next connected event on `connectionStream` before issuing requests again; requests are not queued across the gap.
