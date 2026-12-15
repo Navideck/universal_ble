@@ -48,7 +48,7 @@ Looking for Bluetooth Classic? Check [universal_bluetooth_classic](https://pub.d
 | :---------------------------- | :-----: | :-: | :---: | :-----: | :---: | :-: |
 | startScan/stopScan            |   ✔️    | ✔️  |  ✔️   |   ✔️    |  ✔️   | ✔️  |
 | connect/disconnect            |   ✔️    | ✔️  |  ✔️   |   ✔️    |  ✔️   | ✔️  |
-| autoConnect                   |   ✔️    | ✔️  |  ✔️   |   —    |  —   | —  |
+| autoConnect                   |   ✔️    | ✔️  |  ✔️   |   ✔️    |  —   | —  |
 | getSystemDevices              |   ✔️    | ✔️  |  ✔️   |   ✔️    |  ✔️   | —  |
 | discoverServices              |   ✔️    | ✔️  |  ✔️   |   ✔️    |  ✔️   | ✔️  |
 | read                          |   ✔️    | ✔️  |  ✔️   |   ✔️    |  ✔️   | ✔️  |
@@ -348,6 +348,8 @@ You can enable automatic reconnection by setting the `autoConnect` parameter to 
 ```dart
 await bleDevice.connect(autoConnect: true);
 ```
+
+On Windows the connection waits until the device is in range, and a lost link is re-established after the disconnect event. Windows drops notification subscriptions with the link, so subscribe again when the connection comes back. Windows has to know the device: it must be paired, or have been seen in a recent scan. Until it is, the attempt is retried every two seconds. `connect` can time out while the attempt goes on; call `disconnect` to stop it.
 
 While the link is down — after the plugin reports a disconnection and before the system reconnects the client — a read, write, descriptor access, subscription, MTU request, service discovery or RSSI read for that device fails right away instead of waiting for the request timeout (see [Disconnected device](#disconnected-device)).
 
@@ -1004,6 +1006,10 @@ The error parser automatically converts platform-specific error formats (strings
 
 When a peripheral refuses a characteristic or descriptor read/write, or a subscription, Android, Apple and Windows report the ATT error as the matching `UniversalBleErrorCode` (`insufficientEncryption`, `insufficientAuthentication`, `readNotPermitted`, ...) instead of a generic `failed`/`unknownError`. The raw native code is available in `UniversalBleException.details`. Service/characteristic discovery at connect time, and the Linux and Web backends, may still report a generic code.
 
+When a connection attempt fails and the platform reports it as a connection change, `connect` throws a `ConnectionException` with that change's `errorCode` and, when the change carries an error, holds the `BleConnectionChange` in `details`, so its `nativeErrorCode` is available too. Windows reports no code, so there the code is parsed from the message.
+
+When the plugin's own native code throws an uncaught exception, the error has code `pluginException` instead of being misreported as `unknownError`, whose meaning remains a platform failure that could not be classified. Its `details` is a `PluginExceptionDetails` with the exception class (`exceptionClass`) and the plugin-side stack trace (`stackTrace`) when the platform reported them. Check `e.code == UniversalBleErrorCode.pluginException` to tell an internal plugin fault apart from a Bluetooth stack error instead of matching message text.
+
 ### Disconnected device
 
 A read, write, descriptor access or subscription to a device whose link is down fails right away with `UniversalBleErrorCode.deviceDisconnected`, instead of waiting for the request timeout or reaching the stack. On Android and Apple the same applies to MTU requests, service discovery and RSSI reads. This holds whether or not the connection was made with `autoConnect`, and it relies on the system reporting the disconnection: if it never does, the plugin cannot tell the link is down. Wait for the next connected event on `connectionStream` before issuing requests again; requests are not queued across the gap.
@@ -1430,14 +1436,16 @@ discovery-progress bookkeeping.
 
 ### Android GATT Server Auto-Reconnection
 
-On Android, the `GattServer` automatically attempts to connect to centrals that connect to it, keeping an internal OS whitelist entry to reconnect in the background if the peer disconnects. To disable this behavior:
+On Android, the `GattServer` automatically calls `BluetoothGattServer.connect(device, true)` for incoming centrals that connect to it, keeping an internal OS acceptlist entry to reconnect in the background if the peer disconnects. Outgoing GATT client connections owned by the same plugin instance (the `FlutterEngine` that opened the link) are excluded automatically so `UniversalBle.disconnect()` can release the LE ACL link even when `autoConnect` is enabled.
+
+To disable server-side auto-reconnection completely (for example, to prevent background reconnects to incoming centrals, or in multi-engine apps where another `FlutterEngine` opens outgoing GATT client connections):
 
 ```dart
 await UniversalBlePeripheral.setAutoConnect(false);
 ```
 
 > [!NOTE]
-> `setAutoConnect` only affects **future** connections. It does not cancel or unregister background reconnection requests already registered with Android's Bluetooth stack for previously connected peers. Call this before clients connect if auto-reconnection should be disabled. No-op on other platforms.
+> `setAutoConnect` only affects **future** connections. When `false`, `BluetoothGattServer.connect` is not called, avoiding server-side ACL link holds and background reconnection requests; it does not cancel requests already registered for previously connected peers. Call this before clients connect if auto-reconnection should be disabled. No-op on other platforms.
 
 ## Device ID & UUID Formats
 

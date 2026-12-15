@@ -6,15 +6,13 @@ namespace universal_ble {
 
 // What discovery does with one service once GetCharacteristicsAsync returned.
 enum class GattDiscoveryAction {
-  // The characteristics came back; add the service and its characteristics to
-  // the service map.
+  // The characteristics came back; the service is reported with them.
   kInclude,
   // Windows denies app access to a few GATT services it reserves for itself -
   // HID over GATT (0x1812) is the common one - and answers
   // GetCharacteristicsAsync with AccessDenied for them whether or not the
   // device is paired. The service is unusable to an app, but the rest of the
-  // database is not, so it is left out instead of failing the connection
-  // (#400).
+  // database is not, so it is left out instead of failing discovery (#400).
   kSkipDenied,
   // Any other failure ends discovery, so a query a dropped link cut short is
   // still reported (#284).

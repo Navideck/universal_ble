@@ -136,6 +136,7 @@ internal class DisconnectCloseTest {
             )
         ).thenReturn(replacement)
         val adapter = Mockito.mock(BluetoothAdapter::class.java)
+        Mockito.`when`(adapter.isEnabled).thenReturn(true)
         Mockito.`when`(adapter.getRemoteDevice(deviceAddress)).thenReturn(device)
         val manager = Mockito.mock(BluetoothManager::class.java)
         Mockito.`when`(manager.adapter).thenReturn(adapter)
@@ -230,6 +231,7 @@ internal class DisconnectCloseTest {
             gatt
         }
         val adapter = Mockito.mock(BluetoothAdapter::class.java)
+        Mockito.`when`(adapter.isEnabled).thenReturn(true)
         Mockito.`when`(adapter.getRemoteDevice(deviceAddress)).thenReturn(device)
         val manager = Mockito.mock(BluetoothManager::class.java)
         Mockito.`when`(manager.adapter).thenReturn(adapter)

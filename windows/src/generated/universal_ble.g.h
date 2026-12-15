@@ -256,7 +256,8 @@ enum class UniversalBleErrorCode {
   kAlreadyUnpaired = 57,
   kScanFailed = 58,
   kStoppingScanInProgress = 59,
-  kWebBluetoothGloballyDisabled = 60
+  kWebBluetoothGloballyDisabled = 60,
+  kPluginException = 61
 };
 
 

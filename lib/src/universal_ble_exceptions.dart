@@ -1,4 +1,5 @@
 import 'package:flutter/services.dart';
+import 'package:universal_ble/src/models/ble_connection_change.dart';
 import 'package:universal_ble/src/universal_ble.g.dart';
 import 'package:universal_ble/src/utils/universal_ble_error_parser.dart';
 
@@ -7,9 +8,22 @@ class UniversalBleException implements Exception {
   final UniversalBleErrorCode code;
   final String message;
 
-  /// Extra context for [code]. For a command cancelled by `disconnect` or
-  /// `clearQueue`, this is the canonical (lower-case) device id of the owner
-  /// whose command was cancelled; on Web it is the opaque id verbatim.
+  /// Extra context for [code]. Its type depends on the failure, so check it
+  /// before use:
+  ///
+  /// * A command cancelled by `disconnect` or `clearQueue`: the canonical
+  ///   (lower-case) device id of the owner whose command was cancelled, a
+  ///   [String]. On Web it is the opaque id verbatim.
+  /// * A read, write or subscription the peripheral refused: the raw native
+  ///   code, as a [String].
+  /// * A [ConnectionException] from a connection change that carries an error:
+  ///   that [BleConnectionChange].
+  /// * A [UniversalBleErrorCode.pluginException]: a [PluginExceptionDetails]
+  ///   with the exception class and plugin-side stack, when the platform
+  ///   reported them.
+  ///
+  /// Other failures hold what the platform or the original error gave, if
+  /// anything.
   final dynamic details;
 
   UniversalBleException({
@@ -25,16 +39,42 @@ class UniversalBleException implements Exception {
   factory UniversalBleException.fromError(dynamic error) {
     String message = error.toString();
     dynamic details = error;
+    final code = UniversalBleErrorParser.getCode(error);
     if (error is PlatformException) {
       message = error.message ?? error.details?.toString() ?? error.code;
-      details = error.details;
+      details = code == UniversalBleErrorCode.pluginException
+          ? UniversalBleErrorParser.getPluginExceptionDetails(error)
+          : error.details;
     }
     return UniversalBleException(
-      code: UniversalBleErrorParser.getCode(error),
+      code: code,
       message: message,
       details: details,
     );
   }
+}
+
+/// Structured details of a [UniversalBleException] whose code is
+/// [UniversalBleErrorCode.pluginException].
+///
+/// The plugin's own native code threw an uncaught exception. The fields are
+/// populated when the platform reported them; either can be `null`.
+class PluginExceptionDetails {
+  const PluginExceptionDetails({
+    this.exceptionClass,
+    this.stackTrace,
+  });
+
+  /// The exception class or type name reported by the platform, for example
+  /// `NullPointerException` on Android or a Swift error type on Apple.
+  final String? exceptionClass;
+
+  /// The plugin-side stack trace, when the platform captured one.
+  final String? stackTrace;
+
+  @override
+  String toString() =>
+      'PluginExceptionDetails(exceptionClass: $exceptionClass, stackTrace: $stackTrace)';
 }
 
 /// Exception thrown when connection-related errors occur
@@ -49,7 +89,7 @@ class ConnectionException extends UniversalBleException {
       : this._(
           code: UniversalBleErrorParser.getCode(error),
           message: _errorParser(error),
-          details: error,
+          details: _exceptionDetails(error),
         );
 }
 
@@ -66,7 +106,7 @@ class PairingException extends UniversalBleException {
       : this._(
           code: UniversalBleErrorParser.getCode(error),
           message: _errorParser(error),
-          details: error,
+          details: _exceptionDetails(error),
         );
 }
 
@@ -79,6 +119,20 @@ class WebBluetoothGloballyDisabled extends UniversalBleException {
   });
 }
 
+dynamic _exceptionDetails(dynamic error) {
+  if (error is PlatformException &&
+      UniversalBleErrorParser.getCode(error) ==
+          UniversalBleErrorCode.pluginException) {
+    return UniversalBleErrorParser.getPluginExceptionDetails(error);
+  }
+  if (error is UniversalBleException &&
+      error.code == UniversalBleErrorCode.pluginException &&
+      error.details is PluginExceptionDetails) {
+    return error.details;
+  }
+  return error;
+}
+
 /// Legacy error parser for backward compatibility
 String _errorParser(dynamic error) {
   if (error == null) {
@@ -87,6 +141,10 @@ String _errorParser(dynamic error) {
     return error.message ?? error.details ?? error.code ?? 'Unknown error';
   } else if (error is String) {
     return error;
+  } else if (error is BleConnectionChange) {
+    return _errorParser(error.error);
+  } else if (error is UniversalBleException) {
+    return error.message;
   } else {
     return error.toString();
   }
