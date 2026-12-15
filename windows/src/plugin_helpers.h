@@ -282,7 +282,11 @@ AwaitIssueTurnAsync(IssueOrder::Pending turn) {
   if (!turn)
     co_return true;
   auto seen = turn.Progress();
-  while (!co_await winrt::resume_on_signal(turn.handle(), kIssueStallLimit)) {
+  for (;;) {
+    const bool signaled =
+        co_await winrt::resume_on_signal(turn.handle(), kIssueStallLimit);
+    if (signaled)
+      break;
     const auto progress = turn.Progress();
     if (progress == seen)
       co_return false;
@@ -315,7 +319,9 @@ ResolveInTurnAsync(IssueOrder::Pending turn,
                    std::shared_ptr<Connection> connection,
                    BluetoothLEDevice device, CharacteristicKey key,
                    std::shared_ptr<CharacteristicLookup> out) {
-  if (!co_await AwaitIssueTurnAsync(std::move(turn))) {
+  const bool turn_available =
+      co_await AwaitIssueTurnAsync(std::move(turn));
+  if (!turn_available) {
     out->error = IssueTurnTimeout();
     co_return;
   }

@@ -107,7 +107,9 @@ fire_and_forget UniversalBlePlugin::GattRequestAsync(
                                    "Descriptor not found: " +
                                        request.descriptor);
       }
-      if (!co_await Unleased(plugin, AwaitIssueTurnAsync(turn.Pending())))
+      const bool turn_available =
+          co_await Unleased(plugin, AwaitIssueTurnAsync(turn.Pending()));
+      if (!turn_available)
         throw IssueTurnTimeout();
     }
     check(gatt_target);
