@@ -70,8 +70,8 @@ jobs:
       HIL_DEVICE_ID: ${{ vars.HIL_DEVICE_ID }}
       HIL_JLINK_SERIAL: ${{ vars.HIL_JLINK_SERIAL }}
       # Update these together when the Flutter harness needs new firmware.
-      HIL_FIRMWARE_TAG: 'v0.3'
-      HIL_FIRMWARE_SHA256: 'e6cc6de3d1c397a49fce132b65e807f90570aa97f9b7aa1d2e4ea7c8f3da07b3'
+      HIL_FIRMWARE_TAG: 'v0.4'
+      HIL_FIRMWARE_SHA256: '9de09a9745df9dfc922fa2aad307898453885d6a315444b0f600c169a2efb7db'
 
     steps:
       - name: Create log directory for this attempt
