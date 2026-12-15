@@ -13,6 +13,7 @@
 #include <string_view>
 
 #include "enum_parser.h"
+#include "gatt_discovery_policy.h"
 #include "generated/universal_ble.g.h"
 #include "helper/universal_ble_logger.h"
 #include "helper/utils.h"
@@ -195,21 +196,29 @@ IAsyncOperation<Result> BoundedAsync(
 
 // Explicitly share the service so a cached characteristic does not prevent
 // another service object from opening to look up a different characteristic.
+// False when the service is denied to this app (see classify_open_status). A
+// service removed after it was listed throws ERROR_FILE_NOT_FOUND, which
+// discovery treats as a service change and runs again.
 inline IAsyncOperation<bool> OpenSharedGattService(
     GattDeviceService service,
     Deadline deadline = std::chrono::steady_clock::now() + kGattQueryLimit) {
   const auto status = co_await BoundedAsync(
       service.OpenAsync(GattSharingMode::SharedReadAndWrite), deadline);
-  if (status == GattOpenStatus::AccessDenied)
+  switch (classify_open_status(status)) {
+  case GattOpenAction::kQuery:
+    co_return true;
+  case GattOpenAction::kSkipDenied:
     co_return false;
-  if (status != GattOpenStatus::Success &&
-      status != GattOpenStatus::AlreadyOpened) {
+  case GattOpenAction::kGone:
+    throw hresult_error(HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND),
+                        L"The GATT service was removed");
+  case GattOpenAction::kFail:
+  default:
     throw create_flutter_error(
         UniversalBleErrorCode::kFailed,
         "GattDeviceService::OpenAsync failed with status " +
             std::to_string(static_cast<int>(status)));
   }
-  co_return true;
 }
 
 // A service UUID can occur more than once; its instances are searched in

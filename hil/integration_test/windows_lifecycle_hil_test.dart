@@ -35,8 +35,7 @@ void main() {
     tearDown(() async {
       if (!setupSucceeded) return;
       setupSucceeded = false;
-      // Fixture commands go over the connection. The reset ends an
-      // advertising pause and removes the HID service.
+      // The reset ends an advertising pause and removes the HID service.
       try {
         if (await UniversalBle.getConnectionState(peripheral.deviceId) !=
             BleConnectionState.connected) {
