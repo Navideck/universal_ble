@@ -1,4 +1,4 @@
-## Unreleased
+## 3.5.1
 * Windows: fix a build error on Visual Studio 2022 17.8 and earlier, where MSVC rejected `!co_await` expressions ("`co_await` cannot appear in an unevaluated context") (#416).
 
 ## 3.5.0
