@@ -193,6 +193,25 @@ IAsyncOperation<Result> BoundedAsync(
   co_return operation.GetResults();
 }
 
+// Explicitly share the service so a cached characteristic does not prevent
+// another service object from opening to look up a different characteristic.
+inline IAsyncOperation<bool> OpenSharedGattService(
+    GattDeviceService service,
+    Deadline deadline = std::chrono::steady_clock::now() + kGattQueryLimit) {
+  const auto status = co_await BoundedAsync(
+      service.OpenAsync(GattSharingMode::SharedReadAndWrite), deadline);
+  if (status == GattOpenStatus::AccessDenied)
+    co_return false;
+  if (status != GattOpenStatus::Success &&
+      status != GattOpenStatus::AlreadyOpened) {
+    throw create_flutter_error(
+        UniversalBleErrorCode::kFailed,
+        "GattDeviceService::OpenAsync failed with status " +
+            std::to_string(static_cast<int>(status)));
+  }
+  co_return true;
+}
+
 // A service UUID can occur more than once; its instances are searched in
 // handle order, and the first that has the characteristic wins, as does the
 // first match when the characteristic UUID occurs more than once. Windows
@@ -223,6 +242,11 @@ LookupCharacteristicAsync(BluetoothLEDevice device, std::string service_uuid,
       continue;
     }
     for (const auto &service : services.Services()) {
+      if (!(co_await OpenSharedGattService(service, deadline))) {
+        out->error = create_flutter_error_from_gatt_communication_status(
+            GattCommunicationStatus::AccessDenied);
+        co_return;
+      }
       const auto characteristics =
           co_await BoundedAsync(service.GetCharacteristicsForUuidAsync(
                                     characteristic_guid, mode),

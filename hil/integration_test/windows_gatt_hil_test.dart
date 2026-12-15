@@ -27,12 +27,15 @@ void main() {
       UniversalBle.queueType = QueueType.global;
       if (!setupSucceeded) return;
       setupSucceeded = false;
-      if (await UniversalBle.getConnectionState(peripheral.deviceId) !=
-          BleConnectionState.connected) {
-        await peripheral.reconnect();
+      try {
+        if (await UniversalBle.getConnectionState(peripheral.deviceId) !=
+            BleConnectionState.connected) {
+          await peripheral.reconnect();
+        }
+        await peripheral.reset();
+      } finally {
+        await peripheral.dispose();
       }
-      await peripheral.reset();
-      await peripheral.close();
     });
 
     testWidgets(

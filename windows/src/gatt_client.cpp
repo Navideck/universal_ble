@@ -457,24 +457,20 @@ IAsyncAction UniversalBlePlugin::DiscoverServicesOnceAsync(
     BluetoothLEDevice device, bool with_descriptors,
     std::shared_ptr<ServiceDiscovery> out) {
   try {
-    // The device is read only when Windows has not cached the services.
-    // Each query is bounded (BoundedAsync), as a lookup's are: one Windows
-    // leaves pending would otherwise hold the discovery until the link
-    // closes.
-    auto services = co_await BoundedAsync(
-        device.GetGattServicesAsync(BluetoothCacheMode::Cached));
-    if (services.Status() != GattCommunicationStatus::Success ||
-        services.Services().Size() == 0) {
-      services = co_await BoundedAsync(
-          device.GetGattServicesAsync(BluetoothCacheMode::Uncached));
-    }
+    // Windows can return a successful but stale cached service list when
+    // Service Changed was not observed on this link. Explicit discovery
+    // reads the peripheral so newly added and removed services are visible.
+    const auto services = co_await BoundedAsync(
+        device.GetGattServicesAsync(BluetoothCacheMode::Uncached));
     ThrowIfFailed("DiscoverServices", "services", services);
     for (const auto &service : services.Services()) {
       const auto service_uuid = guid_to_uuid(service.Uuid());
       GattCharacteristicsResult characteristics{nullptr};
       try {
-        characteristics = co_await BoundedAsync(
-            service.GetCharacteristicsAsync(BluetoothCacheMode::Uncached));
+        if (co_await OpenSharedGattService(service)) {
+          characteristics = co_await BoundedAsync(
+              service.GetCharacteristicsAsync(BluetoothCacheMode::Uncached));
+        }
       } catch (const hresult_error &err) {
         if (err.code() != E_ACCESSDENIED ||
             service.Uuid() != GattServiceUuids::HumanInterfaceDevice())
