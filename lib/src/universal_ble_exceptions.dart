@@ -125,6 +125,11 @@ dynamic _exceptionDetails(dynamic error) {
           UniversalBleErrorCode.pluginException) {
     return UniversalBleErrorParser.getPluginExceptionDetails(error);
   }
+  if (error is UniversalBleException &&
+      error.code == UniversalBleErrorCode.pluginException &&
+      error.details is PluginExceptionDetails) {
+    return error.details;
+  }
   return error;
 }
 
@@ -138,6 +143,8 @@ String _errorParser(dynamic error) {
     return error;
   } else if (error is BleConnectionChange) {
     return _errorParser(error.error);
+  } else if (error is UniversalBleException) {
+    return error.message;
   } else {
     return error.toString();
   }

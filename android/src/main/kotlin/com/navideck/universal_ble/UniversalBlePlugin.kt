@@ -878,10 +878,12 @@ class UniversalBlePlugin : UniversalBlePlatformChannel, BluetoothGattCallback(),
         // there). Every readCharacteristic() has its own response, so this
         // callback belongs to the oldest pending read of that characteristic —
         // completing every match would acknowledge reads still in flight.
-        // The service must match exactly, as onCharacteristicWrite requires: a
-        // device+characteristic-only fallback can complete a read issued for
-        // another service that exposes the same characteristic UUID (HID
-        // report characteristics).
+        // The service must match exactly when the callback reports one, as
+        // onCharacteristicWrite requires: a device+characteristic-only fallback
+        // can complete a read issued for another service that exposes the same
+        // characteristic UUID (HID report characteristics). If the callback's
+        // characteristic lost its service reference, the service is unknown and
+        // the remaining attributes are the only ones that can be matched.
         val deviceId = gatt.device.address
         val characteristicId = characteristic.uuid.toString()
         val serviceUuid = characteristic.service?.uuid?.toString()
@@ -889,7 +891,7 @@ class UniversalBlePlugin : UniversalBlePlatformChannel, BluetoothGattCallback(),
             it.gatt === gatt &&
                 it.deviceId == deviceId &&
                 it.characteristicId == characteristicId &&
-                it.serviceId == serviceUuid
+                (serviceUuid == null || it.serviceId == serviceUuid)
         }
         if (status != BluetoothGatt.GATT_SUCCESS) {
             UniversalBleLogger.logError(
@@ -1112,11 +1114,15 @@ class UniversalBlePlugin : UniversalBlePlatformChannel, BluetoothGattCallback(),
         // OLDEST pending write on this characteristic — completing every match
         // would acknowledge later writes that are still in flight (or not yet
         // accepted natively) with this operation's status.
+        // A callback characteristic whose service is gone cannot identify the
+        // service; the request still holds the requested service as a fallback,
+        // so match the remaining attributes instead of leaving it pending.
+        val serviceUuid = characteristic.service?.uuid?.toString()
         val future = writeOperations.takeOldest {
             it.gatt === gatt &&
                 it.deviceId == gatt?.device?.address &&
                 it.characteristicId == characteristic.uuid.toString() &&
-                it.serviceId == characteristic.service?.uuid?.toString()
+                (serviceUuid == null || it.serviceId == serviceUuid)
         }
         if (status != BluetoothGatt.GATT_SUCCESS) {
             UniversalBleLogger.logError(
@@ -1236,12 +1242,13 @@ class UniversalBlePlugin : UniversalBlePlatformChannel, BluetoothGattCallback(),
         status: Int,
         value: ByteArray,
     ) {
+        val serviceUuid = descriptor.characteristic.service?.uuid?.toString()
         val future = descriptorReadOperations.takeOldest {
             it.gatt === gatt &&
                 it.deviceId == gatt.device.address &&
                 it.descriptorId == descriptor.uuid.toString() &&
                 it.characteristicId == descriptor.characteristic.uuid.toString() &&
-                it.serviceId == descriptor.characteristic.service?.uuid?.toString()
+                (serviceUuid == null || it.serviceId == serviceUuid)
         }
         if (future != null) {
             postToMainLooper {
@@ -2140,12 +2147,13 @@ class UniversalBlePlugin : UniversalBlePlatformChannel, BluetoothGattCallback(),
         // testOptions.unitTests.returnDefaultValues, which would also make
         // every other unstubbed android.jar call in the suite fail silently.
         if (descriptor != null) {
+            val serviceUuid = descriptor.characteristic?.service?.uuid?.toString()
             val future = descriptorWriteOperations.takeOldest {
                 it.gatt === gatt &&
                     it.deviceId == gatt?.device?.address &&
                     it.descriptorId == descriptor.uuid.toString() &&
                     it.characteristicId == descriptor.characteristic?.uuid?.toString() &&
-                    it.serviceId == descriptor.characteristic?.service?.uuid?.toString()
+                    (serviceUuid == null || it.serviceId == serviceUuid)
             }
             if (future != null) {
                 postToMainLooper {

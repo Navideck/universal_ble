@@ -1,8 +1,25 @@
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:universal_ble/src/universal_ble.g.dart';
-import 'package:universal_ble/src/universal_ble_exceptions.dart';
 import 'package:universal_ble/src/utils/universal_ble_error_parser.dart';
+import 'package:universal_ble/universal_ble.dart';
+
+import 'universal_ble_test_mock.dart';
+
+class _FailingConnectPlatform extends UniversalBlePlatformMock {
+  _FailingConnectPlatform(this.error);
+
+  final Object error;
+
+  @override
+  Future<void> connect(
+    String deviceId, {
+    bool autoConnect = false,
+    Duration? connectionTimeout,
+    ConnectionPlatformConfig? platformConfig,
+  }) async {
+    throw error;
+  }
+}
 
 void main() {
   group(UniversalBleErrorParser, () {
@@ -120,6 +137,91 @@ void main() {
           UniversalBleErrorParser.getCode(
               PlatformException(code: 'channel-error')),
           UniversalBleErrorCode.channelError,
+        );
+      });
+
+      test('keeps deliberate non-numeric platform errors unknown', () {
+        for (final error in [
+          PlatformException(
+            code: 'invalid-arguments',
+            message: 'Malformed characteristic',
+          ),
+          PlatformException(
+            code: 'not-found',
+            message: 'Service not found',
+          ),
+          PlatformException(
+            code: 'ambiguous-characteristic',
+            message: 'Characteristic UUID exists in multiple services',
+          ),
+          PlatformException(
+            code: 'service-add-failed',
+            message: 'Service already exists',
+          ),
+          PlatformException(
+            code: 'bluetooth-advertise-permission-denied',
+            message: 'Bluetooth advertise permission denied',
+          ),
+        ]) {
+          expect(
+            UniversalBleErrorParser.getCode(error),
+            UniversalBleErrorCode.unknownError,
+            reason: error.code,
+          );
+        }
+      });
+
+      test('classifies an uncaught Windows native exception', () {
+        final error = PlatformException(
+          code: 'std::bad_alloc',
+          message: 'Error',
+        );
+        expect(
+          UniversalBleErrorParser.getCode(error),
+          UniversalBleErrorCode.pluginException,
+        );
+      });
+    });
+
+    group('connection exception', () {
+      test('keeps pluginException details when wrapping a plugin exception',
+          () async {
+        final platformError = PlatformException(
+          code: 'NullPointerException',
+          message: 'java.lang.NullPointerException',
+          details: 'Cause: null, Stacktrace: java.lang.NullPointerException\n'
+              '\tat com.navideck.universal_ble.UniversalBlePlugin.connect(SourceFile:369)\n',
+        );
+        UniversalBle.setInstance(
+          _FailingConnectPlatform(
+              UniversalBleException.fromError(platformError)),
+        );
+
+        await expectLater(
+          UniversalBle.connect(
+            'AA:BB:CC:DD:EE:FF',
+            timeout: const Duration(milliseconds: 200),
+          ),
+          throwsA(
+            isA<ConnectionException>()
+                .having(
+                  (e) => e.code,
+                  'code',
+                  UniversalBleErrorCode.pluginException,
+                )
+                .having(
+                  (e) => e.message,
+                  'message',
+                  'java.lang.NullPointerException',
+                )
+                .having(
+                    (e) => e.details, 'details', isA<PluginExceptionDetails>())
+                .having(
+                  (e) => (e.details as PluginExceptionDetails).exceptionClass,
+                  'exceptionClass',
+                  'NullPointerException',
+                ),
+          ),
         );
       });
     });

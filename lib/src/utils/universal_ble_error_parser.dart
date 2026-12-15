@@ -20,12 +20,15 @@ class UniversalBleErrorParser {
             ? UniversalBleErrorCode.values[errorCodeInt]
             : UniversalBleErrorCode.unknownError;
       }
+      final mapped = _parseStringErrorCode(error.code);
+      if (mapped != null) return mapped;
       // Pigeon reports an uncaught throwable from plugin code with a
-      // non-numeric code (the exception class name, or its description on
-      // Apple and Windows). Deliberate plugin errors carry a numeric enum
-      // value, so anything left over is the plugin's own code throwing.
-      return _parseStringErrorCode(error.code) ??
-          UniversalBleErrorCode.pluginException;
+      // non-numeric code and either a plugin-side stack trace in the details
+      // (Android, Apple) or the generic "Error" message (Windows). Deliberate
+      // non-numeric plugin errors do not have that shape.
+      return _looksLikeUncaughtPluginException(error)
+          ? UniversalBleErrorCode.pluginException
+          : UniversalBleErrorCode.unknownError;
     }
 
     if (error is num) {
@@ -79,6 +82,12 @@ class UniversalBleErrorParser {
       exceptionClass: exceptionClass,
       stackTrace: stackTrace,
     );
+  }
+
+  static bool _looksLikeUncaughtPluginException(PlatformException error) {
+    if (error.message == 'Error') return true;
+    final details = error.details;
+    return details is String && details.contains('Stacktrace: ');
   }
 
   static String? _classLike(String value) {
