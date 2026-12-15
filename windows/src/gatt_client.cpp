@@ -452,7 +452,7 @@ fire_and_forget UniversalBlePlugin::DiscoverServicesAsync(
 
 // One discovery pass. Touches nothing of the plugin, so it needs no lease.
 //
-// If Windows denies access to HID over GATT, which it reserves for itself,
+// If Windows denies access to a service, or another app holds it exclusively,
 // the service is skipped.
 IAsyncAction UniversalBlePlugin::DiscoverServicesOnceAsync(
     BluetoothLEDevice device, bool with_descriptors,

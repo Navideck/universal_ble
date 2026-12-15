@@ -12,8 +12,10 @@
     budget because its declared per-test timeouts add up to 34 minutes.
 
 .PARAMETER Group
-    Test group to run. The worker maps every group except `baseline` to the
-    fault-injection suite and filters it with --plain-name.
+    Test group to run. `baseline` runs the baseline suite, `windows` runs the
+    Windows-specific suites (`windows_gatt`, `windows_lifecycle`,
+    `windows_bonding`), and every other group runs the fault-injection suite
+    filtered with --plain-name.
 
 .PARAMETER TimeoutSeconds
     Budget for the whole group, including the Flutter test build of the test
@@ -30,8 +32,9 @@
 #>
 param(
     [Parameter(Mandatory)]
-    [ValidateSet('baseline', 'connection-discovery', 'gatt-operations',
-        'notifications-indications', 'mtu-resources', 'timing-sweeps')]
+    [ValidateSet('baseline', 'windows', 'connection-discovery',
+        'gatt-operations', 'notifications-indications', 'mtu-resources',
+        'timing-sweeps')]
     [string]$Group,
     [ValidateRange(1, 3600)]
     [int]$TimeoutSeconds = 1800,
@@ -73,14 +76,31 @@ if (-not $Worker) {
 }
 
 $PSNativeCommandUseErrorActionPreference = $false
-$suite = if ($Group -eq 'baseline') { 'baseline' } else { 'fault_injection' }
-$arguments = @('test', "integration_test/${suite}_hil_test.dart", '-d', 'windows',
-    '--no-pub', '--reporter=expanded')
-if ($Group -ne 'baseline') {
-    $arguments += @('--plain-name', "[$Group]")
+switch ($Group) {
+    'baseline' { $suites = @('baseline') }
+    'windows' { $suites = @('windows_gatt', 'windows_lifecycle', 'windows_bonding') }
+    default { $suites = @('fault_injection') }
 }
-if ($env:HIL_DEVICE_ID) {
-    $arguments += "--dart-define=HIL_DEVICE_ID=$env:HIL_DEVICE_ID"
+$failed = $false
+$first = $true
+foreach ($suite in $suites) {
+    $arguments = @('test', "integration_test/${suite}_hil_test.dart", '-d', 'windows',
+        '--no-pub', '--reporter=expanded')
+    if ($Group -notin @('baseline', 'windows')) {
+        $arguments += @('--plain-name', "[$Group]")
+    }
+    if ($env:HIL_DEVICE_ID) {
+        $arguments += "--dart-define=HIL_DEVICE_ID=$env:HIL_DEVICE_ID"
+    }
+    if ($first) {
+        flutter @arguments 2>&1 | Tee-Object -FilePath $log
+        $first = $false
+    } else {
+        Add-Content -LiteralPath $log -Value "`n=== $suite ==="
+        flutter @arguments 2>&1 | Tee-Object -FilePath $log -Append
+    }
+    if ($LASTEXITCODE -ne 0) {
+        $failed = $true
+    }
 }
-flutter @arguments 2>&1 | Tee-Object -FilePath $log
-exit $LASTEXITCODE
+exit ([int]$failed)

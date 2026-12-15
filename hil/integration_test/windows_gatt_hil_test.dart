@@ -56,6 +56,8 @@ void main() {
 
         for (final enabled in [true, false]) {
           await peripheral.setAuxiliaryService(enabled: enabled);
+          // Discovery reads the service list from the device; the
+          // notification verifies the subscription survives the change.
           await _eventually(
             () async =>
                 (await peripheral.discover()).any(

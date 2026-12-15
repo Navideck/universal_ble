@@ -111,7 +111,7 @@ the BLE control characteristic because neither has a wired path to the fixture.
 
 | Test           | What it does                                                      | What it catches                                         |
 | -------------- | ----------------------------------------------------------------- | ------------------------------------------------------- |
-| `FIT-DISC-007` | Dynamically adds and removes a service using Service Changed      | Stale WinRT service caches and non-atomic refresh       |
+| `FIT-DISC-007` | Reports services added and removed while connected                | Missing or stale device service list, non-atomic refresh |
 | `FIT-DISC-008` | Keeps notifications active while services are added and removed   | Subscription loss while replacing the cached GATT map   |
 | `FIT-DISC-009` | Changes the service database while a delayed read is pending      | Closing a service object still owned by an active read  |
 | `FIT-DISC-010` | Changes the service database while a delayed write is pending     | Closing a service object still owned by an active write |

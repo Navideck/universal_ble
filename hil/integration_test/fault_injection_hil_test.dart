@@ -642,8 +642,11 @@ void main() {
         '[FIT-DISC-006] observes a newly added descriptor after reconnect',
       );
       testWidgets(
-        '[FIT-DISC-007] refreshes cached services after a Service Changed indication',
+        '[FIT-DISC-007] reports services added and removed while connected',
         (_) async {
+          // Discovery reads the service list from the device, so no reconnect
+          // is needed to see the change. Subscription refresh across Service
+          // Changed is covered by FIT-DISC-008 through FIT-DISC-011.
           expect(
             await _hasService(peripheral, HilUuid.auxiliaryService),
             isFalse,
@@ -1724,8 +1727,8 @@ void main() {
                 disconnectAfter: Duration(milliseconds: milliseconds));
             await peripheral.close();
             await _discoverHilPeripheral(peripheral);
-            // Connect performs uncached discovery. discoverServices() alone
-            // can return Windows' cached map without reaching the fixture.
+            // Both connect and discoverServices() read the service list from
+            // the device, so either can reach the fixture.
             await _connectThroughFixtureFault(peripheral);
             await peripheral.reconnect();
             final telemetry = await peripheral.readTelemetry();

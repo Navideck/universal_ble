@@ -142,9 +142,11 @@ device permission. Click **Select device and run**, then select
 ### Maintainer-triggered Windows CI
 
 In Actions, open Windows HIL and fault insertion tests and click Run workflow.
-Choose `all` (the default) or one group: `baseline`,
+Choose `all` (the default) or one group: `baseline`, `windows`,
 `connection-discovery`, `gatt-operations`, `notifications-indications`,
-`mtu-resources`, or `timing-sweeps`. Existing pairing and bonding cases are
+`mtu-resources`, or `timing-sweeps`. The `windows` group runs
+`windows_gatt_hil_test.dart`, `windows_lifecycle_hil_test.dart`, and
+`windows_bonding_hil_test.dart`. Existing pairing and bonding cases are also
 included in `connection-discovery`.
 
 The job requires the protected default branch and the default-branch copy of
@@ -162,6 +164,7 @@ serially on the same fixture. Each group has its own budget and log:
 | Group                     | Budget |
 | ------------------------- | ------ |
 | baseline                  | 20 min |
+| windows                   | 30 min |
 | connection-discovery      | 30 min |
 | gatt-operations           | 30 min |
 | notifications-indications | 30 min |
