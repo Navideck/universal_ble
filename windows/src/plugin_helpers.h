@@ -198,7 +198,8 @@ IAsyncOperation<Result> BoundedAsync(
 // another service object from opening to look up a different characteristic.
 // False when the service is denied to this app (see classify_open_status). A
 // service removed after it was listed throws ERROR_FILE_NOT_FOUND, which
-// discovery treats as a service change and runs again.
+// discovery treats as a service change and runs again, and a lookup treats as
+// that service instance gone and tries the others.
 inline IAsyncOperation<bool> OpenSharedGattService(
     GattDeviceService service,
     Deadline deadline = std::chrono::steady_clock::now() + kGattQueryLimit) {
@@ -251,7 +252,18 @@ LookupCharacteristicAsync(BluetoothLEDevice device, std::string service_uuid,
       continue;
     }
     for (const auto &service : services.Services()) {
-      if (!(co_await OpenSharedGattService(service, deadline))) {
+      bool opened = false;
+      try {
+        opened = co_await OpenSharedGattService(service, deadline);
+      } catch (const hresult_error &err) {
+        if (err.code() == HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND)) {
+          // The service was removed after it was listed. Try the other
+          // instances, then let the next cache mode query the device again.
+          continue;
+        }
+        throw;
+      }
+      if (!opened) {
         out->error = create_flutter_error_from_gatt_communication_status(
             GattCommunicationStatus::AccessDenied);
         co_return;

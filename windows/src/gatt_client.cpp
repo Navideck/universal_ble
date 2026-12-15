@@ -391,10 +391,11 @@ fire_and_forget UniversalBlePlugin::RefreshSubscriptionsAsync(
   }
 }
 
-// Discovery is on demand: the services come from Windows' cache, which the
-// connection filled when it was confirmed, their characteristics are read
-// from the device, their descriptors, when asked, from Windows' cache, and all
-// of them are released once the reply is built.
+// Discovery is on demand: the service list and characteristics are read from
+// the device, their descriptors, when asked, from Windows' cache, and all of
+// them are released once the reply is built. Each service is opened for
+// shared read/write access before its characteristics are queried, so an
+// earlier request's service object does not deny it.
 //
 // While Windows processes a Service Changed indication, a service object
 // from before the change fails: AccessDenied, or ERROR_FILE_NOT_FOUND or
