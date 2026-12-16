@@ -179,6 +179,58 @@ void main() {
       },
       skip: defaultTargetPlatform != TargetPlatform.windows,
     );
+
+    testWidgets(
+      '[WIN-GATT-007] subscribes to several characteristics of one service in '
+      'turn, then discovers services twice',
+      (_) async {
+        // Windows 10 denied a request with AccessDenied once an earlier one
+        // had used another characteristic of the same service (#418). On a
+        // fresh connection, each request here looks up a characteristic of
+        // the HIL service that no request has used yet.
+        await _reconnectWithoutDiscovery(peripheral);
+        await peripheral.subscribe(HilUuid.notify);
+        await peripheral.subscribe(HilUuid.indicate, indicate: true);
+        await peripheral.subscribe(HilUuid.multi);
+        final state = await peripheral.readState();
+        expect(state.notificationsEnabled, isTrue);
+        expect(state.indicationsEnabled, isTrue);
+        expect(state.multiNotificationsEnabled, isTrue);
+        expect(utf8.decode(await peripheral.read(HilUuid.read)), 'HIL-READ-V1');
+
+        // Discovery queries every service again while the subscriptions hold
+        // their characteristics. A service denied to it would be left out of
+        // the list without an error.
+        for (var pass = 1; pass <= 2; pass++) {
+          final hil = (await peripheral.discover()).where(
+            (service) =>
+                BleUuidParser.compareStrings(service.uuid, HilUuid.service),
+          );
+          expect(hil, hasLength(1), reason: 'discovery pass $pass');
+          expect(
+            hil.single.characteristics,
+            hasLength(11),
+            reason: 'discovery pass $pass',
+          );
+        }
+
+        await _expectNotification(peripheral, [0x07, 0x01]);
+        final indication = peripheral.values(HilUuid.indicate).first;
+        await peripheral.requestIndication([0x07, 0x02]);
+        expect(
+          await indication.timeout(HilPeripheral.operationTimeout),
+          orderedEquals([0x07, 0x02]),
+        );
+        for (final characteristic in [
+          HilUuid.notify,
+          HilUuid.indicate,
+          HilUuid.multi,
+        ]) {
+          await peripheral.unsubscribe(characteristic);
+        }
+      },
+      skip: defaultTargetPlatform != TargetPlatform.windows,
+    );
   });
 }
 

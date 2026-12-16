@@ -1,7 +1,7 @@
 # Hardware-in-the-loop coverage
 
-The Windows HIL suite implements 118 tests against a physical nRF52
-peripheral: 26 baseline tests, 70 fault injection tests (FIT), and 22 Windows
+The Windows HIL suite implements 119 tests against a physical nRF52
+peripheral: 26 baseline tests, 70 fault injection tests (FIT), and 23 Windows
 tests. A separate close test exits the app in seven states. Skipped scenarios
 are not included in these counts. Firmware contract revision 2 (v2) is
 required.
@@ -196,7 +196,7 @@ interval, so every window that must see a result lasts several seconds.
 
 These suites test behaviour specific to the Windows plugin.
 
-### 3.1. GATT requests (`windows_gatt`, 6 tests)
+### 3.1. GATT requests (`windows_gatt`, 7 tests)
 
 | Test | What it does |
 | ---- | ------------ |
@@ -206,6 +206,7 @@ These suites test behaviour specific to the Windows plugin.
 | `WIN-GATT-004` | Runs concurrent operations on one service while a subscription is active |
 | `WIN-GATT-005` | Issues writes the app does not await in call order |
 | `WIN-GATT-006` | Issues a burst of unawaited writes to a characteristic not looked up yet, in call order |
+| `WIN-GATT-007` | Subscribes to notifications, indications and the multi-property characteristic of one service in turn, then discovers services twice; Windows 10 had denied such requests with `AccessDenied` (#418) |
 
 ### 3.2. Connection lifecycle (`windows_lifecycle`, 11 tests)
 
