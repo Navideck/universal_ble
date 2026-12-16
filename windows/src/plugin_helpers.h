@@ -229,7 +229,11 @@ inline IAsyncOperation<bool> OpenSharedGattService(
 
 // A service UUID can occur more than once; its instances are searched in
 // handle order, and the first that has the characteristic wins, as does the
-// first match when the characteristic UUID occurs more than once. Windows
+// first match when the characteristic UUID occurs more than once. An instance
+// denied to this app, or removed after it was listed, is passed over. If no
+// instance has the characteristic, a denial is reported rather than a miss,
+// as the characteristic may be in the denied instance, and the service is
+// reported missing when every listed instance was removed. Windows
 // answers Cached with an empty result when it has not cached the
 // device's database, for example when autoConnect brought the link up, so a
 // miss is checked once more against the device.
@@ -256,6 +260,9 @@ LookupCharacteristicAsync(BluetoothLEDevice device, std::string service_uuid,
       out->absent = true;
       continue;
     }
+    // Set once an instance turns out not to have been removed.
+    bool present = false;
+    std::optional<FlutterError> denied;
     for (const auto &service : services.Services()) {
       bool opened = false;
       try {
@@ -268,10 +275,11 @@ LookupCharacteristicAsync(BluetoothLEDevice device, std::string service_uuid,
         }
         throw;
       }
+      present = true;
       if (!opened) {
-        out->error = create_flutter_error_from_gatt_communication_status(
+        denied = create_flutter_error_from_gatt_communication_status(
             GattCommunicationStatus::AccessDenied);
-        co_return;
+        continue;
       }
       const auto characteristics =
           co_await BoundedAsync(service.GetCharacteristicsForUuidAsync(
@@ -288,10 +296,19 @@ LookupCharacteristicAsync(BluetoothLEDevice device, std::string service_uuid,
         co_return;
       }
     }
-    out->error = create_flutter_error(
-        UniversalBleErrorCode::kCharacteristicNotFound,
-        "Characteristic not found");
-    out->absent = true;
+    if (denied.has_value()) {
+      // Not absent: the characteristic may be in the denied instance.
+      out->error = std::move(denied);
+    } else if (present) {
+      out->error = create_flutter_error(
+          UniversalBleErrorCode::kCharacteristicNotFound,
+          "Characteristic not found");
+      out->absent = true;
+    } else {
+      out->error = create_flutter_error(
+          UniversalBleErrorCode::kServiceNotFound, "Service not found");
+      out->absent = true;
+    }
   }
 }
 
