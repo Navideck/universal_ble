@@ -1,4 +1,4 @@
-## Unreleased
+## 3.5.1
 * Windows: on Windows 10, `setNotifiable`, reads and writes no longer fail with `AccessDenied` after an earlier request has used another characteristic of the same service (#418). Each service is now opened for shared access before its characteristics are queried. A service that Windows reserves for itself, or that another app holds exclusively, is left out of discovery. `discoverServices` also reads the service list from the device instead of Windows' cache, which could lack a service the peripheral had added, with no error reported.
 
 ## 3.5.0
