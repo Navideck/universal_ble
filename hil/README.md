@@ -9,12 +9,12 @@ repository. Test commands go over BLE. USB serial is only used for Zephyr logs.
 
 ## 1. Current coverage
 
-The Windows suite contains 118 implemented hardware tests:
+The Windows suite contains 119 implemented hardware tests:
 
 - 26 baseline tests for ordinary BLE behavior;
 - 70 fault injection tests for hostile peripheral behavior, advertising
   changes, timing, and lifecycle races;
-- 22 Windows tests for request order, autoConnect, the GATT query limit,
+- 23 Windows tests for request order, autoConnect, the GATT query limit,
   bonding and the radio.
 
 `close_hil_test.py` also closes the app in seven states (connected, connecting,

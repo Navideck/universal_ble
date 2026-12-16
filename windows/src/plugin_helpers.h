@@ -13,6 +13,7 @@
 #include <string_view>
 
 #include "enum_parser.h"
+#include "gatt_discovery_policy.h"
 #include "generated/universal_ble.g.h"
 #include "helper/universal_ble_logger.h"
 #include "helper/utils.h"
@@ -193,9 +194,46 @@ IAsyncOperation<Result> BoundedAsync(
   co_return operation.GetResults();
 }
 
+// Opens the service shared before its characteristics are queried. Each
+// lookup and discovery gets a service object of its own, while a cached
+// characteristic keeps an earlier one alive. Windows 10 then denied the new
+// object with AccessDenied (#418), and Windows 11 did not. Microsoft does not
+// document either behaviour; OpenAsync with a sharing mode is the documented
+// way to choose how a service object shares its service, so do not drop this
+// call because tests on Windows 11 pass without it.
+// False when the service is denied to this app (see classify_open_status). A
+// service removed after it was listed throws ERROR_FILE_NOT_FOUND, which
+// discovery treats as a service change and runs again, and a lookup treats as
+// that service instance gone and tries the others.
+inline IAsyncOperation<bool> OpenSharedGattService(
+    GattDeviceService service,
+    Deadline deadline = std::chrono::steady_clock::now() + kGattQueryLimit) {
+  const auto status = co_await BoundedAsync(
+      service.OpenAsync(GattSharingMode::SharedReadAndWrite), deadline);
+  switch (classify_open_status(status)) {
+  case GattOpenAction::kQuery:
+    co_return true;
+  case GattOpenAction::kSkipDenied:
+    co_return false;
+  case GattOpenAction::kGone:
+    throw hresult_error(HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND),
+                        L"The GATT service was removed");
+  case GattOpenAction::kFail:
+  default:
+    throw create_flutter_error(
+        UniversalBleErrorCode::kFailed,
+        "GattDeviceService::OpenAsync failed with status " +
+            std::to_string(static_cast<int>(status)));
+  }
+}
+
 // A service UUID can occur more than once; its instances are searched in
 // handle order, and the first that has the characteristic wins, as does the
-// first match when the characteristic UUID occurs more than once. Windows
+// first match when the characteristic UUID occurs more than once. An instance
+// denied to this app, or removed after it was listed, is passed over. If no
+// instance has the characteristic, a denial is reported rather than a miss,
+// as the characteristic may be in the denied instance, and the service is
+// reported missing when every listed instance was removed. Windows
 // answers Cached with an empty result when it has not cached the
 // device's database, for example when autoConnect brought the link up, so a
 // miss is checked once more against the device.
@@ -222,7 +260,27 @@ LookupCharacteristicAsync(BluetoothLEDevice device, std::string service_uuid,
       out->absent = true;
       continue;
     }
+    // Set once an instance turns out not to have been removed.
+    bool present = false;
+    std::optional<FlutterError> denied;
     for (const auto &service : services.Services()) {
+      bool opened = false;
+      try {
+        opened = co_await OpenSharedGattService(service, deadline);
+      } catch (const hresult_error &err) {
+        if (err.code() == HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND)) {
+          // The service was removed after it was listed. Try the other
+          // instances, then let the next cache mode query the device again.
+          continue;
+        }
+        throw;
+      }
+      present = true;
+      if (!opened) {
+        denied = create_flutter_error_from_gatt_communication_status(
+            GattCommunicationStatus::AccessDenied);
+        continue;
+      }
       const auto characteristics =
           co_await BoundedAsync(service.GetCharacteristicsForUuidAsync(
                                     characteristic_guid, mode),
@@ -238,10 +296,19 @@ LookupCharacteristicAsync(BluetoothLEDevice device, std::string service_uuid,
         co_return;
       }
     }
-    out->error = create_flutter_error(
-        UniversalBleErrorCode::kCharacteristicNotFound,
-        "Characteristic not found");
-    out->absent = true;
+    if (denied.has_value()) {
+      // Not absent: the characteristic may be in the denied instance.
+      out->error = std::move(denied);
+    } else if (present) {
+      out->error = create_flutter_error(
+          UniversalBleErrorCode::kCharacteristicNotFound,
+          "Characteristic not found");
+      out->absent = true;
+    } else {
+      out->error = create_flutter_error(
+          UniversalBleErrorCode::kServiceNotFound, "Service not found");
+      out->absent = true;
+    }
   }
 }
 
