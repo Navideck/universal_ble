@@ -1,3 +1,6 @@
+## 3.5.1
+* Windows: fix a build error on Visual Studio 2022 17.8 and earlier, where MSVC rejected `!co_await` expressions ("`co_await` cannot appear in an unevaluated context") (#416).
+
 ## 3.5.0
 * Android: `connect` now checks that Bluetooth is enabled and reports `bluetoothNotEnabled` instead of letting `connectGatt()` return `null` and throwing a `NullPointerException` from the plugin's own code (#374). The same null case is handled in service discovery for already-connected devices, and nullable `characteristic.service` references in GATT callbacks/requests no longer throw.
 * Errors: added `UniversalBleErrorCode.pluginException` for an uncaught exception thrown by the plugin's own native code, so host apps can classify it separately from Bluetooth stack failures. `UniversalBleException.details` carries a structured `PluginExceptionDetails` with `exceptionClass` and `stackTrace` when the platform reports them. Existing mapped error codes and `unknownError` are unchanged (#374).
