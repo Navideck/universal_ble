@@ -29,6 +29,11 @@ class ServicesListWidget extends StatelessWidget {
           padding: const EdgeInsets.all(8.0),
           child: Card(
             child: ExpandablePanel(
+              // The expandable package's default header uses a legacy
+              // flutter/material InkWell, which requires a legacy Material
+              // ancestor. This app uses material_ui, so disable the InkWell
+              // and fall back to the package's GestureDetector.
+              theme: const ExpandableThemeData(useInkWell: false),
               header: Padding(
                 padding: const EdgeInsets.all(8.0),
                 child: Row(
