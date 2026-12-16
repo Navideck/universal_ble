@@ -199,12 +199,16 @@ IAsyncOperation<Result> BoundedAsync(
 // answers Cached with an empty result when it has not cached the
 // device's database, for example when autoConnect brought the link up, so a
 // miss is checked once more against the device.
+//
+// Windows 10 rejects reading a service's characteristics a second time with
+// AccessDenied (#418), so all of them are read once and cached.
 inline IAsyncAction
 LookupCharacteristicAsync(BluetoothLEDevice device, std::string service_uuid,
                           std::string characteristic_uuid, Deadline deadline,
+                          std::shared_ptr<Connection> connection,
+                          uint64_t generation,
                           std::shared_ptr<CharacteristicLookup> out) {
   const auto service_guid = uuid_to_guid(service_uuid);
-  const auto characteristic_guid = uuid_to_guid(characteristic_uuid);
   for (const auto mode :
        {BluetoothCacheMode::Cached, BluetoothCacheMode::Uncached}) {
     const auto services =
@@ -224,24 +228,32 @@ LookupCharacteristicAsync(BluetoothLEDevice device, std::string service_uuid,
     }
     for (const auto &service : services.Services()) {
       const auto characteristics =
-          co_await BoundedAsync(service.GetCharacteristicsForUuidAsync(
-                                    characteristic_guid, mode),
+          co_await BoundedAsync(service.GetCharacteristicsAsync(
+                                    BluetoothCacheMode::Uncached),
                                 deadline);
       if (characteristics.Status() != GattCommunicationStatus::Success) {
         out->error = create_flutter_error_from_gatt_result(
             characteristics.Status(), characteristics.ProtocolError());
         co_return;
       }
-      if (characteristics.Characteristics().Size() != 0) {
-        out->error.reset();
-        out->characteristic = characteristics.Characteristics().GetAt(0);
-        co_return;
+      for (const auto &characteristic : characteristics.Characteristics()) {
+        const auto found_uuid = guid_to_uuid(characteristic.Uuid());
+        connection->characteristics.Insert(
+            generation, CharacteristicKey{service_uuid, found_uuid},
+            characteristic);
+        if (found_uuid == characteristic_uuid && !out->characteristic) {
+          out->error.reset();
+          out->characteristic = characteristic;
+        }
       }
     }
+    if (out->characteristic)
+      co_return;
     out->error = create_flutter_error(
         UniversalBleErrorCode::kCharacteristicNotFound,
         "Characteristic not found");
     out->absent = true;
+    co_return;
   }
 }
 
@@ -258,11 +270,7 @@ ResolveCharacteristicAsync(std::shared_ptr<Connection> connection,
     co_return;
   const auto generation = connection->characteristics.Generation();
   co_await LookupCharacteristicAsync(device, key.first, key.second, deadline,
-                                     out);
-  // A closed connection is cleared after `closed` is set, so this cannot
-  // leave an object in the cache of a connection that is gone.
-  if (!out->error.has_value() && !connection->closed.load())
-    connection->characteristics.Insert(generation, key, out->characteristic);
+                                     std::move(connection), generation, out);
 }
 
 // How long a request waits for its turn while no earlier request is issued

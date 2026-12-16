@@ -436,6 +436,7 @@ private:
       std::function<void(ErrorOr<flutter::EncodableList> reply)> result);
   static IAsyncAction DiscoverServicesOnceAsync(
       BluetoothLEDevice device, bool with_descriptors,
+      std::shared_ptr<Connection> connection, uint64_t cache_generation,
       std::shared_ptr<ServiceDiscovery> out);
   fire_and_forget PairAsync(std::string device_id, bool custom_ceremony,
                             std::function<void(ErrorOr<bool> reply)> result);

@@ -423,9 +423,10 @@ fire_and_forget UniversalBlePlugin::DiscoverServicesAsync(
       // nothing on the device.
       ThrowIfLinkGone(*connection, connected.link);
       const auto discovery = std::make_shared<ServiceDiscovery>();
+      const auto cache_generation = connection->characteristics.Generation();
       co_await Unleased(plugin, DiscoverServicesOnceAsync(
                                     connected.device, with_descriptors,
-                                    discovery));
+                                    connection, cache_generation, discovery));
       ThrowIfLinkGone(*connection, connected.link);
       if (!discovery->error.has_value()) {
         safe_reply("DiscoverServices", result, std::move(discovery->services));
@@ -455,6 +456,7 @@ fire_and_forget UniversalBlePlugin::DiscoverServicesAsync(
 // the service is skipped.
 IAsyncAction UniversalBlePlugin::DiscoverServicesOnceAsync(
     BluetoothLEDevice device, bool with_descriptors,
+    std::shared_ptr<Connection> connection, uint64_t cache_generation,
     std::shared_ptr<ServiceDiscovery> out) {
   try {
     // The device is read only when Windows has not cached the services.
@@ -489,6 +491,13 @@ IAsyncAction UniversalBlePlugin::DiscoverServicesOnceAsync(
       ThrowIfFailed("DiscoverServices", service_uuid, characteristics);
       flutter::EncodableList universal_characteristics;
       for (const auto &characteristic : characteristics.Characteristics()) {
+        const auto characteristic_uuid = guid_to_uuid(characteristic.Uuid());
+        // Keep the discovered objects, as Windows 10 rejects reading the same
+        // service's characteristics a second time (#418).
+        connection->characteristics.Insert(
+            cache_generation,
+            CharacteristicKey{service_uuid, characteristic_uuid},
+            characteristic);
         auto descriptors = flutter::EncodableList();
         if (with_descriptors) {
           // A failed descriptor query leaves the characteristic listed with
@@ -504,7 +513,7 @@ IAsyncAction UniversalBlePlugin::DiscoverServicesOnceAsync(
             } else {
               UniversalBleLogger::LogError(
                   "DiscoverServices: descriptor query for " +
-                  guid_to_uuid(characteristic.Uuid()) + " failed with status " +
+                  characteristic_uuid + " failed with status " +
                   std::to_string(static_cast<int>(found.Status())));
             }
           } catch (const hresult_error &) {
@@ -514,7 +523,7 @@ IAsyncAction UniversalBlePlugin::DiscoverServicesOnceAsync(
         }
         universal_characteristics.push_back(
             flutter::CustomEncodableValue(UniversalBleCharacteristic(
-                guid_to_uuid(characteristic.Uuid()),
+                characteristic_uuid,
                 properties_to_flutter_encodable(
                     characteristic.CharacteristicProperties()),
                 descriptors)));

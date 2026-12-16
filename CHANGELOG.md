@@ -1,3 +1,6 @@
+## Unreleased
+* Windows: `setNotifiable` on more than one characteristic of a service no longer fails with `AccessDenied` on Windows 10 (#418). Reading a service's characteristics more than once fails there, so a lookup now reads all of the service's characteristics once and keeps them for the connection, and `discoverServices` keeps the characteristics it read instead of discarding them.
+
 ## 3.5.0
 * Android: `connect` now checks that Bluetooth is enabled and reports `bluetoothNotEnabled` instead of letting `connectGatt()` return `null` and throwing a `NullPointerException` from the plugin's own code (#374). The same null case is handled in service discovery for already-connected devices, and nullable `characteristic.service` references in GATT callbacks/requests no longer throw.
 * Errors: added `UniversalBleErrorCode.pluginException` for an uncaught exception thrown by the plugin's own native code, so host apps can classify it separately from Bluetooth stack failures. `UniversalBleException.details` carries a structured `PluginExceptionDetails` with `exceptionClass` and `stackTrace` when the platform reports them. Existing mapped error codes and `unknownError` are unchanged (#374).
