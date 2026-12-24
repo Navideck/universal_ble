@@ -10,6 +10,17 @@ protocol NotificationStateRequest {
   var requestsEnable: Bool { get }
 }
 
+extension NotificationStateRequest {
+  /// Whether this request belongs to the given characteristic instance.
+  /// Device IDs are case-insensitive addresses; characteristic and service
+  /// UUIDs arrive in canonical lower-case form.
+  func matches(deviceId: String, characteristicId: String, serviceId: String?) -> Bool {
+    self.deviceId.caseInsensitiveCompare(deviceId) == .orderedSame &&
+      self.characteristicId == characteristicId &&
+      self.serviceId == serviceId
+  }
+}
+
 /// Whether a value CoreBluetooth delivered for a characteristic belongs to an
 /// active subscription.
 ///
@@ -37,9 +48,11 @@ enum UniversalBleNotificationDelivery {
   ) -> Bool {
     let pendingEnable = pendingRequests.contains { request in
       request.requestsEnable &&
-        request.deviceId.caseInsensitiveCompare(deviceId) == .orderedSame &&
-        request.characteristicId == characteristicId &&
-        request.serviceId == serviceId
+        request.matches(
+          deviceId: deviceId,
+          characteristicId: characteristicId,
+          serviceId: serviceId
+        )
     }
     return acceptsValue(isNotifying: isNotifying, pendingEnable: pendingEnable)
   }

@@ -49,6 +49,9 @@ jobs:
           bash darwin/universal_ble/Tests/run_central_restoration_owner_test.sh
           bash darwin/universal_ble/Tests/run_notification_delivery_test.sh
 
+      - name: Run the Darwin peripheral reliability tests
+        run: bash darwin/test/run_peripheral_reliability_tests.sh
+
   test:
     runs-on: ubuntu-latest
 
