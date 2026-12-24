@@ -47,6 +47,7 @@ jobs:
           bash darwin/universal_ble/Tests/run_write_ownership_test.sh
           bash darwin/universal_ble/Tests/run_discovery_progress_test.sh
           bash darwin/universal_ble/Tests/run_central_restoration_owner_test.sh
+          bash darwin/universal_ble/Tests/run_notification_delivery_test.sh
 
   test:
     runs-on: ubuntu-latest
