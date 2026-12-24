@@ -150,6 +150,7 @@ struct PeripheralReliabilityTests {
     precondition(registry.characteristic("2A4D", instanceId: "consumerInput") == nil)
     testServiceRegistrationOrder(input: input, output: output)
     testWriteRequests()
+    testNotificationAcceptance()
     print("Peripheral native reliability checks passed")
   }
 
@@ -308,5 +309,46 @@ struct PeripheralReliabilityTests {
     let customError = PigeonError(code: "custom", message: "msg", details: "det")
     let converted = customError.toFlutterError()
     precondition(converted.code == "custom" && converted.message == "msg" && (converted.details as? String) == "det")
+  }
+
+  static func testNotificationAcceptance() {
+    let deviceId = "11111111-2222-3333-4444-555555555555"
+    let characteristicId = "2a4d"
+    let serviceId = "180d"
+    let enable = CharacteristicNotifyFuture(
+      deviceId: deviceId,
+      characteristicId: characteristicId,
+      serviceId: serviceId,
+      requestsEnable: true,
+      result: { _ in }
+    )
+    let disable = CharacteristicNotifyFuture(
+      deviceId: deviceId,
+      characteristicId: characteristicId,
+      serviceId: serviceId,
+      requestsEnable: false,
+      result: { _ in }
+    )
+    precondition(UniversalBleNotificationDelivery.acceptsValue(
+      isNotifying: false,
+      pendingRequests: [enable],
+      deviceId: deviceId.lowercased(),
+      characteristicId: characteristicId,
+      serviceId: serviceId
+    ))
+    precondition(!UniversalBleNotificationDelivery.acceptsValue(
+      isNotifying: false,
+      pendingRequests: [disable],
+      deviceId: deviceId,
+      characteristicId: characteristicId,
+      serviceId: serviceId
+    ))
+    precondition(UniversalBleNotificationDelivery.acceptsValue(
+      isNotifying: true,
+      pendingRequests: [CharacteristicNotifyFuture](),
+      deviceId: deviceId,
+      characteristicId: characteristicId,
+      serviceId: serviceId
+    ))
   }
 }

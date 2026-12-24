@@ -566,8 +566,8 @@ private class BleCentralDarwin: NSObject, UniversalBlePlatformChannel, CBCentral
     }
 
     let shouldNotify = bleInputProperty != .disabled
+    characteristicNotifyFutures.append(CharacteristicNotifyFuture(deviceId: deviceId, characteristicId: gattCharacteristic.uuid.uuidStr, serviceId: gattCharacteristic.service?.uuid.uuidStr, requestsEnable: shouldNotify, result: completion))
     peripheral.setNotifyValue(shouldNotify, for: gattCharacteristic)
-    characteristicNotifyFutures.append(CharacteristicNotifyFuture(deviceId: deviceId, characteristicId: gattCharacteristic.uuid.uuidStr, serviceId: gattCharacteristic.service?.uuid.uuidStr, result: completion))
   }
 
   func readValue(deviceId: String, service: String, characteristic: String, completion: @escaping (Result<FlutterStandardTypedData, Error>) -> Void) {
@@ -709,13 +709,14 @@ private class BleCentralDarwin: NSObject, UniversalBlePlatformChannel, CBCentral
         return
       }
       let enable = value.data.contains { $0 != 0 }
-      peripheral.setNotifyValue(enable, for: gattCharacteristic)
       characteristicNotifyFutures.append(CharacteristicNotifyFuture(
         deviceId: deviceId,
         characteristicId: gattCharacteristic.uuid.uuidStr,
         serviceId: gattCharacteristic.service?.uuid.uuidStr,
+        requestsEnable: enable,
         result: completion
       ))
+      peripheral.setNotifyValue(enable, for: gattCharacteristic)
       return
     }
 
@@ -1078,9 +1079,11 @@ private class BleCentralDarwin: NSObject, UniversalBlePlatformChannel, CBCentral
 
   public func peripheral(_ peripheral: CBPeripheral, didUpdateNotificationStateFor characteristic: CBCharacteristic, error: Error?) {
     guard let future = characteristicNotifyFutures.popFirst(where: {
-      $0.deviceId == peripheral.uuid.uuidString &&
-        $0.characteristicId == characteristic.uuid.uuidStr &&
-        $0.serviceId == characteristic.service?.uuid.uuidStr
+      $0.matches(
+        deviceId: peripheral.uuid.uuidString,
+        characteristicId: characteristic.uuid.uuidStr,
+        serviceId: characteristic.service?.uuid.uuidStr
+      )
     }) else {
       return
     }
@@ -1110,13 +1113,27 @@ private class BleCentralDarwin: NSObject, UniversalBlePlatformChannel, CBCentral
       }
     }
 
-    if characteristic.isNotifying, let characteristicValue = characteristic.value {
+    // A subscribe still waiting for its confirmation already counts as
+    // subscribed: a peripheral may notify when it processes the CCC write,
+    // before CoreBluetooth reports isNotifying as true (#422).
+    // didUpdateValueFor also reports read responses, which Apple intentionally
+    // forwards to onValueChange as documented for readValue; only the
+    // subscription state decides forwarding here.
+    let acceptsNotification = UniversalBleNotificationDelivery.acceptsValue(
+      isNotifying: characteristic.isNotifying,
+      pendingRequests: characteristicNotifyFutures,
+      deviceId: peripheral.uuid.uuidString,
+      characteristicId: characteristic.uuid.uuidStr,
+      serviceId: characteristic.service?.uuid.uuidStr
+    )
+
+    if acceptsNotification, let characteristicValue = characteristic.value {
       let preview = characteristicValue.prefix(8).map { String(format: "%02X", $0) }.joined()
       UniversalBleLogger.shared.logVerbose("NOTIFY <- \(peripheral.uuid.uuidString) \(characteristic.uuid.uuidStr) len=\(characteristicValue.count) data=\(preview)")
     }
 
-    // Update callbackChannel if notifying
-    if characteristic.isNotifying {
+    // Update callbackChannel if notifying or a subscription is being enabled
+    if acceptsNotification {
       if let characteristicValue = characteristic.value {
         callbackChannel.onValueChanged(
           deviceId: peripheral.uuid.uuidString,
