@@ -1,4 +1,4 @@
-## Unreleased
+## 3.5.2
 * Apple: the first notification a peripheral sends from its CCC enable handler is now delivered. CoreBluetooth could deliver that value before `didUpdateNotificationStateFor`, when `characteristic.isNotifying` was still false, and the plugin dropped it. A value for a characteristic with a pending enable request is now forwarded like one from an active subscription (#422).
 * Linux: the first notification a peripheral sends from its CCC enable handler is now delivered. The `propertiesChanged` listener was attached only after `await startNotify()`, but BlueZ can emit a characteristic's `Value` change before replying to `StartNotify`. The listener is now installed before starting notify and removed if the call fails (#422).
 
