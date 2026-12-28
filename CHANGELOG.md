@@ -1,3 +1,7 @@
+## Unreleased
+* Apple: the first notification a peripheral sends from its CCC enable handler is now delivered. CoreBluetooth could deliver that value before `didUpdateNotificationStateFor`, when `characteristic.isNotifying` was still false, and the plugin dropped it. A value for a characteristic with a pending enable request is now forwarded like one from an active subscription (#422).
+* Linux: the first notification a peripheral sends from its CCC enable handler is now delivered. The `propertiesChanged` listener was attached only after `await startNotify()`, but BlueZ can emit a characteristic's `Value` change before replying to `StartNotify`. The listener is now installed before starting notify and removed if the call fails (#422).
+
 ## 3.5.1
 * Windows: on Windows 10, `setNotifiable`, reads and writes no longer fail with `AccessDenied` after an earlier request has used another characteristic of the same service (#418). Each service is now opened for shared access before its characteristics are queried. A service that Windows reserves for itself, or that another app holds exclusively, is left out of discovery. `discoverServices` also reads the service list from the device instead of Windows' cache, which could lack a service the peripheral had added, with no error reported.
 
