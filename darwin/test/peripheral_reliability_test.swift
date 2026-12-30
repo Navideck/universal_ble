@@ -20,6 +20,7 @@ struct PeripheralReliabilityTests {
     _ = #selector(UniversalBlePeripheralPlugin.peripheralManager(_:didReceiveRead:))
     _ = #selector(UniversalBlePeripheralPlugin.peripheralManager(_:didReceiveWrite:))
     precondition(Int64(19).toCBATTErrorCode() == .unlikelyError)
+    testDeinitServiceCleanup()
     for value in ["1812", "00001812-0000-1000-8000-00805F9B34FB",
       "00001812-0000-1000-8000-00805f9b34fb", "180F"]
     {
@@ -149,8 +150,175 @@ struct PeripheralReliabilityTests {
     registry.remove(service)
     precondition(registry.characteristic("2A4D", instanceId: "consumerInput") == nil)
     testServiceRegistrationOrder(input: input, output: output)
+    testRestoredServiceDeduplication(input: input, output: output)
+    testServiceCleanupState()
     testWriteRequests()
+    testNotificationAcceptance()
     print("Peripheral native reliability checks passed")
+  }
+
+  static func testRestoredServiceDeduplication(
+    input: PeripheralCharacteristic, output: PeripheralCharacteristic
+  ) {
+    let info1 = PeripheralService(uuid: "180A", primary: true, characteristics: []).toCBService()
+    let hid1 = PeripheralService(uuid: "1812", primary: true, characteristics: [input, output])
+      .toCBService()
+    let battery1 = PeripheralService(uuid: "180F", primary: true, characteristics: []).toCBService()
+    let extra = PeripheralService(
+      uuid: "7D2F0002-0000-1000-8000-00805F9B34FB", primary: true, characteristics: []
+    ).toCBService()
+    let info2 = PeripheralService(
+      uuid: "0000180a-0000-1000-8000-00805f9b34fb", primary: true, characteristics: []
+    ).toCBService()
+    let hid2 = PeripheralService(
+      uuid: "00001812-0000-1000-8000-00805f9b34fb", primary: true, characteristics: [input, output]
+    ).toCBService()
+
+    let (kept, duplicates) = PeripheralServiceRegistry.deduplicateRestoredServices([
+      info1, hid1, battery1, extra, info2, hid2,
+    ])
+    precondition(kept.count == 4, "Each unique service UUID must be kept once")
+    precondition(kept[0] === info1 && kept[1] === hid1 && kept[2] === battery1 && kept[3] === extra)
+    precondition(duplicates.count == 2, "Later duplicate copies must be returned for removal")
+    precondition(duplicates[0] === info2 && duplicates[1] === hid2)
+
+    let (subscribedKept, subscribedDuplicates) =
+      PeripheralServiceRegistry.deduplicateRestoredServices(
+        [info1, hid1, battery1, extra, info2, hid2],
+        hasSubscribers: { $0 === info2 })
+    precondition(
+      subscribedKept.count == 4 && subscribedKept[0] === info2
+        && subscribedKept[1] === hid1 && subscribedKept[2] === battery1
+        && subscribedKept[3] === extra,
+      "A subscribed duplicate replaces an unsubscribed copy without changing its publication slot")
+    precondition(
+      subscribedDuplicates.count == 2 && subscribedDuplicates[0] === info1
+        && subscribedDuplicates[1] === hid2)
+
+    let (uniqueKept, uniqueDuplicates) = PeripheralServiceRegistry.deduplicateRestoredServices([
+      info2, hid2, battery1,
+    ])
+    precondition(uniqueKept.count == 3 && uniqueDuplicates.isEmpty)
+  }
+
+  static func testDeinitServiceCleanup() {
+    precondition(UniversalBlePeripheralPlugin.shouldRemoveServicesOnDeinit(restorationIdentifier: nil))
+    precondition(
+      !UniversalBlePeripheralPlugin.shouldRemoveServicesOnDeinit(
+        restorationIdentifier: "com.example.peripheral.restoration"))
+    let first = PeripheralService(uuid: "180A", primary: true, characteristics: []).toCBService()
+    let second = PeripheralService(uuid: "180F", primary: true, characteristics: []).toCBService()
+    var removed = [CBMutableService]()
+    UniversalBlePeripheralPlugin.removeServicesOnDeinit(
+      restorationIdentifier: nil,
+      registeredServices: [first],
+      pendingServices: [second, first],
+      remove: { removed.append($0) })
+    precondition(
+      removed.count == 2 && removed[0] === first && removed[1] === second,
+      "Non-restoration teardown must remove only this engine's services once each")
+    removed.removeAll()
+    UniversalBlePeripheralPlugin.removeServicesOnDeinit(
+      restorationIdentifier: "com.example.peripheral.restoration",
+      registeredServices: [first],
+      pendingServices: [second],
+      remove: { removed.append($0) })
+    precondition(removed.isEmpty, "Restoration teardown must preserve published services")
+  }
+
+  static func testServiceCleanupState() {
+    let first = PeripheralService(uuid: "180A", primary: true, characteristics: []).toCBService()
+    let second = PeripheralService(uuid: "180F", primary: true, characteristics: []).toCBService()
+    var cleanup = PeripheralServiceCleanupState()
+
+    cleanup.deferRemoval(first)
+    cleanup.deferRemoval(first)
+    cleanup.deferRemoval(second)
+    precondition(cleanup.pendingRemovals.count == 2)
+    precondition(cleanup.pendingRemovalUUIDs == [first.uuid.uuid128Str, second.uuid.uuid128Str])
+    precondition(cleanup.persistedCleanup.pendingRemovalUUIDs == cleanup.pendingRemovalUUIDs)
+    if case .removals(let removals) = cleanup.takePowerOnCleanup() {
+      precondition(removals.count == 2 && removals[0] === first && removals[1] === second)
+    } else {
+      preconditionFailure("Deferred removals must run in order on the next power-on")
+    }
+    precondition(cleanup.persistedCleanup.pendingRemovalUUIDs.isEmpty)
+    if case .none = cleanup.takePowerOnCleanup() {} else {
+      preconditionFailure("Cleanup must be consumed once")
+    }
+
+    // Deferred removals survive an engine teardown: the next engine restores
+    // the intent by UUID and removes the restored service instead of adopting it.
+    cleanup.deferRemoval(first)
+    let persistedRemoval = cleanup.persistedCleanup
+    cleanup.discardPendingRemovals()
+    var next = PeripheralServiceCleanupState()
+    next.restorePersisted(persistedRemoval)
+    precondition(next.isPendingRemoval(of: first))
+    precondition(!next.isPendingRemoval(of: second))
+    var normalized = PeripheralServiceCleanupState()
+    normalized.restorePersisted(
+      .init(
+        resetRequested: false,
+        pendingRemovalUUIDs: ["180A", "0000180a-0000-1000-8000-00805f9b34fb"]))
+    precondition(normalized.pendingRemovalUUIDs == [first.uuid.uuid128Str])
+    normalized.completePendingRemoval(of: first)
+    precondition(normalized.pendingRemovalUUIDs.isEmpty)
+    precondition(!next.beginRestoration())
+    precondition(next.pendingRemovals.isEmpty && next.isPendingRemoval(of: first))
+    let restoredFirst = PeripheralService(uuid: "180A", primary: true, characteristics: [])
+      .toCBService()
+    next.deferRemoval(restoredFirst)
+    if case .removals(let removals) = next.takePowerOnCleanup() {
+      precondition(removals.count == 1 && removals[0] === restoredFirst)
+    } else {
+      preconditionFailure("Restored pending removals must run on power-on")
+    }
+    precondition(next.persistedCleanup.pendingRemovalUUIDs.isEmpty)
+
+    // Displaced duplicate removal must not mark the UUID as pending removal.
+    cleanup.deferRemoval(first, recordRemovalUUID: false)
+    precondition(cleanup.pendingRemovalUUIDs.isEmpty)
+    if case .removals(let removals) = cleanup.takePowerOnCleanup() {
+      precondition(removals.count == 1 && removals[0] === first)
+    } else {
+      preconditionFailure("Duplicate removal must still run on power-on")
+    }
+    precondition(cleanup.persistedCleanup.pendingRemovalUUIDs.isEmpty)
+
+    cleanup.requestClearWhileNotReady()
+    precondition(cleanup.persistedCleanup.resetRequested)
+    var restoredClear = PeripheralServiceCleanupState()
+    restoredClear.restorePersisted(cleanup.persistedCleanup)
+    precondition(restoredClear.beginRestoration(), "Clear before restoration must discard restored services")
+    precondition(restoredClear.needsResetBeforeReadd)
+    if case .resetAll = restoredClear.takePowerOnCleanup() {} else {
+      preconditionFailure("Restoration must preserve the pending native reset")
+    }
+    precondition(!restoredClear.needsResetBeforeReadd && restoredClear.persistedCleanup.resetRequested == false)
+
+    cleanup.deferRemoval(first)
+    cleanup.adapterLost()
+    precondition(
+      cleanup.pendingRemovals.isEmpty && cleanup.pendingRemovalUUIDs.isEmpty
+        && cleanup.needsResetBeforeReadd && cleanup.persistedCleanup.resetRequested)
+    if case .resetAll = cleanup.takePowerOnCleanup() {} else {
+      preconditionFailure("Adapter loss must reset before re-adding models")
+    }
+
+    cleanup.requestClearWhileNotReady()
+    cleanup.clearWhileReady()
+    precondition(!cleanup.needsResetBeforeReadd && !cleanup.persistedCleanup.resetRequested)
+    if case .none = cleanup.takePowerOnCleanup() {} else {
+      preconditionFailure("Clearing while ready must not schedule another reset")
+    }
+
+    cleanup.deferRemoval(first)
+    precondition(!cleanup.beginRestoration())
+    precondition(cleanup.pendingRemovals.isEmpty && !cleanup.needsResetBeforeReadd)
+    precondition(
+      cleanup.isPendingRemoval(of: first),
+      "Restoration must retain pending removal UUIDs for restored services")
   }
 
   static func testServiceRegistrationOrder(
@@ -308,5 +476,46 @@ struct PeripheralReliabilityTests {
     let customError = PigeonError(code: "custom", message: "msg", details: "det")
     let converted = customError.toFlutterError()
     precondition(converted.code == "custom" && converted.message == "msg" && (converted.details as? String) == "det")
+  }
+
+  static func testNotificationAcceptance() {
+    let deviceId = "11111111-2222-3333-4444-555555555555"
+    let characteristicId = "2a4d"
+    let serviceId = "180d"
+    let enable = CharacteristicNotifyFuture(
+      deviceId: deviceId,
+      characteristicId: characteristicId,
+      serviceId: serviceId,
+      requestsEnable: true,
+      result: { _ in }
+    )
+    let disable = CharacteristicNotifyFuture(
+      deviceId: deviceId,
+      characteristicId: characteristicId,
+      serviceId: serviceId,
+      requestsEnable: false,
+      result: { _ in }
+    )
+    precondition(UniversalBleNotificationDelivery.acceptsValue(
+      isNotifying: false,
+      pendingRequests: [enable],
+      deviceId: deviceId.lowercased(),
+      characteristicId: characteristicId,
+      serviceId: serviceId
+    ))
+    precondition(!UniversalBleNotificationDelivery.acceptsValue(
+      isNotifying: false,
+      pendingRequests: [disable],
+      deviceId: deviceId,
+      characteristicId: characteristicId,
+      serviceId: serviceId
+    ))
+    precondition(UniversalBleNotificationDelivery.acceptsValue(
+      isNotifying: true,
+      pendingRequests: [CharacteristicNotifyFuture](),
+      deviceId: deviceId,
+      characteristicId: characteristicId,
+      serviceId: serviceId
+    ))
   }
 }

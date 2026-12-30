@@ -310,13 +310,17 @@ class UniversalBleLinux extends UniversalBlePlatform {
         return;
       }
 
-      await char.startNotify();
-
-      if (_characteristicPropertiesSubscriptions[characteristicKey] != null) {
-        _characteristicPropertiesSubscriptions[characteristicKey]?.cancel();
+      final previous =
+          _characteristicPropertiesSubscriptions.remove(characteristicKey);
+      if (previous != null) {
+        await previous.cancel();
       }
 
-      _characteristicPropertiesSubscriptions[characteristicKey] =
+      // BlueZ dispatches notifications once it has registered the notify
+      // session, which is before its CCC write completes and before
+      // startNotify() replies (shared/gatt-client.c). Listen before starting
+      // notify, or a value emitted from the CCC enable handler is dropped.
+      final subscription =
           char.propertiesChanged.listen((List<String> properties) {
         for (String property in properties) {
           switch (property) {
@@ -333,6 +337,8 @@ class UniversalBleLinux extends UniversalBlePlatform {
                 serviceId: service,
               );
               break;
+            case BluezProperty.notifying:
+              break;
             default:
               UniversalLogger.logInfo(
                 "UnhandledCharValuePropertyChange: $property",
@@ -340,6 +346,19 @@ class UniversalBleLinux extends UniversalBlePlatform {
           }
         }
       });
+      _characteristicPropertiesSubscriptions[characteristicKey] = subscription;
+      try {
+        await char.startNotify();
+      } catch (_) {
+        if (identical(
+          _characteristicPropertiesSubscriptions[characteristicKey],
+          subscription,
+        )) {
+          _characteristicPropertiesSubscriptions.remove(characteristicKey);
+        }
+        await subscription.cancel();
+        rethrow;
+      }
     } else {
       if (char.notifying) await char.stopNotify();
       _characteristicPropertiesSubscriptions
@@ -767,6 +786,7 @@ class BluezProperty {
   static const String modalias = 'Modalias';
   static const String uuids = 'UUIDs';
   static const String value = 'Value';
+  static const String notifying = 'Notifying';
   static const String powered = 'Powered';
   static const String discoverable = 'Discoverable';
   static const String discovering = 'Discovering';

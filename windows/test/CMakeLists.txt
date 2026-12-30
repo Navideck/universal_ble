@@ -55,6 +55,12 @@ universal_ble_test(advertisement_uuid_test
 # logging one line per notification. Platform-agnostic so it runs on every host.
 universal_ble_test(notification_failure_log_test notification_failure_log_test.cpp)
 
+# Covers cancellation of in-flight peripheral service adds by removeService and
+# clearServices. Platform-agnostic so it runs on every host.
+universal_ble_test(peripheral_service_lifecycle_test
+  peripheral_service_lifecycle_test.cpp
+)
+
 # Covers how a deviceId from Dart is read as a Bluetooth address.
 # Platform-agnostic so it runs on every host.
 universal_ble_test(device_address_test device_address_test.cpp)

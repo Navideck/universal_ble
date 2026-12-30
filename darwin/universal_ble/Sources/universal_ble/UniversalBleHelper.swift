@@ -407,16 +407,18 @@ class PendingWriteWithoutResponse: DeviceFuture, OwnedWriteRequest {
     }
 }
 
-class CharacteristicNotifyFuture: DeviceFuture {
+class CharacteristicNotifyFuture: DeviceFuture, NotificationStateRequest {
     let deviceId: String
     let characteristicId: String
     let serviceId: String?
+    let requestsEnable: Bool
     let result: (Result<Void, Error>) -> Void
 
-    init(deviceId: String, characteristicId: String, serviceId: String?, result: @escaping (Result<Void, Error>) -> Void) {
+    init(deviceId: String, characteristicId: String, serviceId: String?, requestsEnable: Bool, result: @escaping (Result<Void, Error>) -> Void) {
         self.deviceId = deviceId
         self.characteristicId = characteristicId
         self.serviceId = serviceId
+        self.requestsEnable = requestsEnable
         self.result = result
     }
 

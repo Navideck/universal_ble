@@ -1398,9 +1398,21 @@ it. Other engines may configure their own identifier before manager creation.
 Restored native services and characteristics are reused. Re-add their matching
 Dart service definitions to bind instance IDs and initial fallback values and
 retain definitions for later adapter recovery. A changed layout must be removed
-before replacement. Install listeners before configuration, then query
-`getSubscribedClients` to reconcile readiness. Explicit force-quit recovery and
-background discoverability are governed by CoreBluetooth and are not guaranteed.
+before replacement. Restored services that the current engine does not re-add
+remain published until explicitly removed. Install listeners before
+configuration, then query `getSubscribedClients` to reconcile readiness.
+Explicit force-quit recovery and background discoverability are governed by
+CoreBluetooth and are not guaranteed.
+
+Tearing down a plugin/`FlutterEngine` is scoped to that engine. With restoration
+configured, deallocation stops advertising and clears transient app-side state
+but leaves published GATT services in the system database so bonded centrals do
+not receive an empty `Service Changed` update. Call
+`UniversalBlePeripheral.clearServices()` before teardown if its services should
+be removed. Without restoration, teardown removes only the services that engine
+published, leaving other engines' services intact. Deferred service removals
+and clear requests are persisted per restoration identifier and applied when the
+next peripheral manager powers on.
 
 Apple notifications remain FIFO while CoreBluetooth applies backpressure.
 Use `await UniversalBlePeripheral.clearPendingNotifications(deviceId)` at an
@@ -1850,6 +1862,7 @@ Here are some of the apps leveraging the power of `universal_ble`:
 
 - [**Universal BLE**](https://github.com/Navideck/Universal-BLE) - A comprehensive developer tool for exploring and testing Bluetooth Low Energy (BLE) devices. It enables scanning for nearby BLE devices, connecting to peripherals, discovering and exploring services, characteristics, and descriptors. Supports reading and writing characteristic values, enabling notifications and indications, viewing device information and signal strength, and provides detailed logging of BLE operations. Perfect for developers, engineers, and hobbyist tinkerers working with BLE-enabled devices across iOS, Android, macOS, Windows, Linux & Web.
 - [**BT Cam**](https://btcam.app) - A Bluetooth remote app for DSLR and mirrorless cameras. Compatible with Canon, Nikon, Sony, Fujifilm, GoPro, Olympus, Panasonic, Pentax, and Blackmagic. Built using Universal BLE to connect and control cameras across iOS, Android, macOS, Windows, Linux & Web.
+- [**Cinema Slate**](https://cinemaslate.app) - Professional digital clapperboard and timecode slate for filmmakers and videographers. Sync timecode over Bluetooth with BT Cam, Atomos UltraSync BLUE, AtomX SYNC, Tentacle Sync, and more, then log takes and follow scripts with a built-in teleprompter. Available on iPhone, iPad, Android, macOS, Windows, Linux, and Web.
 - [**TukToro**](https://tuktoro.com/en/pages/download-math-learning-app) - Interactive math learning app for kids. Available on iPad and Android tablets, featuring hand-drawn levels, didactic learning games, and ad-free child-safe environment.
 - [**BikeControl**](https://github.com/OpenBikeControl/bikecontrol) - Control your favorite trainer app using Zwift Click, Zwift Ride, Zwift Play, Shimano Di2, or other similar devices. It enables virtual gear shifting, steering, workout intensity adjustment, and more across iOS, Android, macOS, Windows, and Linux.
 - [**Roll Feathers**](https://github.com/cliftbar/roll_feathers) - Companion app for Bluetooth enabled dice. Connect multiple supported dice (Pixel Dice, GoDice, Virtual Dice), track roll history, and integrate with Home Assistant. Available on Android, iOS, macOS, Windows, Linux, and Web.
@@ -1862,3 +1875,16 @@ Here are some of the apps leveraging the power of `universal_ble`:
 > 💡 **Built something cool with Universal BLE?**  
 > We'd love to showcase your app here!  
 > Open a pull request and add it to this section.
+
+## Sponsors
+
+<div align="center">
+  <a href="https://btcam.app">
+    <img src="assets/btcam_banner.jpg" alt="BT Cam — Your cameras. One remote. Bluetooth control for cameras, phones, and tablets." width="360">
+  </a>
+  <p>Universal BLE is sponsored by <a href="https://btcam.app"><strong>BT Cam</strong></a>.</p>
+</div>
+
+Special thanks to [Nordic Semiconductor](https://www.nordicsemi.com/) for sponsoring nRF development boards used in our CI testing, and to our [GitHub sponsors](https://github.com/sponsors/Navideck) for supporting our open-source work.
+
+Want to support the project? [Become a GitHub sponsor](https://github.com/sponsors/Navideck).

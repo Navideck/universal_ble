@@ -98,7 +98,12 @@ std::optional<FlutterError> UniversalBlePlugin::AddService(
                           nullptr);
     }
   }
-  PeripheralAddServiceAsync(service);
+  PeripheralServiceLifecycle::AddToken token;
+  {
+    std::lock_guard lock(peripheral_mutex_);
+    token = peripheral_service_lifecycle_.beginAdd(service.uuid());
+  }
+  PeripheralAddServiceAsync(service, std::move(token));
   return std::nullopt;
 }
 
@@ -111,19 +116,24 @@ std::optional<FlutterError> UniversalBlePlugin::RemoveService(
                   peripheral_advertising_targets_lc_.end(), service_id_lc),
       peripheral_advertising_targets_lc_.end());
 
+  const bool pending_add =
+      peripheral_service_lifecycle_.hasPendingAdd(service_id_lc);
   const auto it = peripheral_service_provider_map_.find(service_id_lc);
-  if (it == peripheral_service_provider_map_.end()) {
+  if (it == peripheral_service_provider_map_.end() && !pending_add) {
     return FlutterError("not-found", "Service not found", nullptr);
   }
 
-  DisposePeripheralServiceProvider(it->second.get());
-  peripheral_service_provider_map_.erase(it);
+  peripheral_service_lifecycle_.cancelAdds(service_id_lc);
+  if (it != peripheral_service_provider_map_.end()) {
+    DisposePeripheralServiceProvider(it->second.get());
+    peripheral_service_provider_map_.erase(it);
+  }
   return std::nullopt;
 }
 
 std::optional<FlutterError> UniversalBlePlugin::ClearServices() {
   std::lock_guard lock(peripheral_mutex_);
-  ++peripheral_services_cleared_;
+  peripheral_service_lifecycle_.clearAdds();
   for (const auto &[_, gatt_service_object] :
        peripheral_service_provider_map_) {
     DisposePeripheralServiceProvider(gatt_service_object.get());
@@ -492,17 +502,13 @@ void UniversalBlePlugin::LogPeripheralNotificationResult(
 // be retaken the plugin is gone (PluginGone), and the half-built provider is
 // dropped without touching plugin state.
 fire_and_forget UniversalBlePlugin::PeripheralAddServiceAsync(
-    PeripheralService service) {
+    PeripheralService service, PeripheralServiceLifecycle::AddToken token) {
   ScopedLease plugin(callback_operations_);
   if (!plugin.Acquire())
     co_return;
   const auto service_uuid = service.uuid();
   std::optional<std::string> error;
-  uint64_t services_cleared = 0;
-  {
-    std::lock_guard lock(peripheral_mutex_);
-    services_cleared = peripheral_services_cleared_;
-  }
+  bool add_finished = false;
   try {
     const auto provider_result = co_await Unleased(
         plugin, GattServiceProvider::CreateAsync(uuid_to_guid(service_uuid)));
@@ -612,10 +618,14 @@ fire_and_forget UniversalBlePlugin::PeripheralAddServiceAsync(
             }));
     {
       std::lock_guard lock(peripheral_mutex_);
-      if (peripheral_services_cleared_ != services_cleared) {
+      const auto outcome = peripheral_service_lifecycle_.finishAdd(token);
+      add_finished = true;
+      if (outcome != PeripheralServiceLifecycle::AddOutcome::kPublish) {
         DisposePeripheralServiceProvider(provider.get());
         throw std::runtime_error(
-            "clearServices was called while the service was being added");
+            outcome == PeripheralServiceLifecycle::AddOutcome::kCleared
+                ? "clearServices was called while the service was being added"
+                : "removeService was called while the service was being added");
       }
       const auto key = guid_to_uuid(provider->obj.Service().Uuid());
       const auto existing = peripheral_service_provider_map_.find(key);
@@ -633,6 +643,10 @@ fire_and_forget UniversalBlePlugin::PeripheralAddServiceAsync(
     error = ex.what();
   } catch (...) {
     error = "Unknown error";
+  }
+  if (!add_finished) {
+    std::lock_guard lock(peripheral_mutex_);
+    peripheral_service_lifecycle_.finishAdd(token);
   }
   if (error.has_value()) {
     UniversalBleLogger::LogError("PeripheralAddService " + service_uuid +
