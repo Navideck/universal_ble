@@ -68,6 +68,7 @@ final class UniversalBlePeripheralPlugin: NSObject, UniversalBlePeripheralChanne
     {
       Self.restorationOwners.setObject(self, forKey: identifier as NSString)
       restorationIdentifier = identifier
+      loadPersistedServiceCleanup()
       eventsReady = false
       // Do not introduce a launch-time permission prompt for an unused feature.
       if CBPeripheralManager.authorization == .allowedAlways {
@@ -91,7 +92,10 @@ final class UniversalBlePeripheralPlugin: NSObject, UniversalBlePeripheralChanne
         "Restoration identifier is already owned by another engine")
     }
     Self.restorationOwners.setObject(self, forKey: restorationIdentifier as NSString)
-    self.restorationIdentifier = restorationIdentifier
+    if self.restorationIdentifier != restorationIdentifier {
+      self.restorationIdentifier = restorationIdentifier
+      loadPersistedServiceCleanup()
+    }
     _ = ensurePeripheralManager()
     eventsReady = true
     let events = bufferedEvents
@@ -103,10 +107,41 @@ final class UniversalBlePeripheralPlugin: NSObject, UniversalBlePeripheralChanne
     if eventsReady { event() } else { bufferedEvents.append(event) }
   }
 
+  /// When CoreBluetooth state restoration is configured, tearing down a
+  /// FlutterEngine must leave published GATT services in `bluetoothd` so bonded
+  /// centrals (such as Android HOGP hosts) do not see `Service Changed` with
+  /// missing services and drop the peripheral from their reconnect accept list.
+  static func shouldRemoveServicesOnDeinit(restorationIdentifier: String?) -> Bool {
+    restorationIdentifier == nil
+  }
+
+  /// Removes only the services this plugin engine published. The application
+  /// shares one GATT database across engines, so `removeAllServices()` on
+  /// teardown would wipe another live engine's services as well.
+  static func removeServicesOnDeinit(
+    restorationIdentifier: String?,
+    registeredServices: [CBMutableService],
+    pendingServices: [CBMutableService],
+    remove: (CBMutableService) -> Void
+  ) {
+    guard shouldRemoveServicesOnDeinit(restorationIdentifier: restorationIdentifier) else { return }
+    var seen = Set<ObjectIdentifier>()
+    for service in registeredServices + pendingServices {
+      guard seen.insert(ObjectIdentifier(service)).inserted else { continue }
+      remove(service)
+    }
+  }
+
   deinit {
     cancelNotifications(pendingNotifications.removeAll())
     peripheralManager?.stopAdvertising()
-    peripheralManager?.removeAllServices()
+    if let manager = peripheralManager {
+      Self.removeServicesOnDeinit(
+        restorationIdentifier: restorationIdentifier,
+        registeredServices: serviceRegistry.allServices,
+        pendingServices: pendingServices.values.map { $0.0 },
+        remove: { manager.remove($0) })
+    }
     clearCentrals()
   }
 
@@ -220,18 +255,21 @@ final class UniversalBlePeripheralPlugin: NSObject, UniversalBlePeripheralChanne
     manager.add(cbService)
   }
 
-  private func removeOrDeferService(_ service: CBMutableService) {
+  private func removeOrDeferService(
+    _ service: CBMutableService, recordRemovalUUID: Bool = true
+  ) {
     if let manager = peripheralManager, manager.state == .poweredOn {
       manager.remove(service)
     } else {
-      serviceCleanup.deferRemoval(service)
+      serviceCleanup.deferRemoval(service, recordRemovalUUID: recordRemovalUUID)
+      if recordRemovalUUID { persistServiceCleanup() }
     }
   }
 
   private func flushPendingServiceCleanup(on peripheral: CBPeripheralManager) {
     switch serviceCleanup.takePowerOnCleanup() {
     case .none:
-      return
+      break
     case .resetAll:
       peripheral.removeAllServices()
     case .removals(let removals):
@@ -239,6 +277,7 @@ final class UniversalBlePeripheralPlugin: NSObject, UniversalBlePeripheralChanne
         peripheral.remove(service)
       }
     }
+    persistServiceCleanup()
   }
 
   func removeService(serviceId: String) throws {
@@ -274,7 +313,10 @@ final class UniversalBlePeripheralPlugin: NSObject, UniversalBlePeripheralChanne
       } else {
         serviceCleanup.requestClearWhileNotReady()
       }
+    } else if restorationIdentifier != nil {
+      serviceCleanup.requestClearWhileNotReady()
     }
+    persistServiceCleanup()
     for (_, model) in pendingServices.values {
       emit { [weak self] in
         self?.callbackChannel.onServiceAdded(
@@ -479,6 +521,7 @@ final class UniversalBlePeripheralPlugin: NSObject, UniversalBlePeripheralChanne
       // restoration). Clear the native database on the next poweredOn before
       // re-adding serviceModels so duplicates are never published.
       serviceCleanup.adapterLost()
+      persistServiceCleanup()
       serviceRegistry.clear()
       initialValues.removeAll()
       for uuid in pending {
@@ -570,9 +613,20 @@ final class UniversalBlePeripheralPlugin: NSObject, UniversalBlePeripheralChanne
       let (keptServices, duplicateServices) =
         PeripheralServiceRegistry.deduplicateRestoredServices(restoredServices)
       for duplicate in duplicateServices {
-        removeOrDeferService(duplicate)
+        removeOrDeferService(duplicate, recordRemovalUUID: false)
       }
       for service in keptServices {
+        if serviceCleanup.isPendingRemoval(of: service) {
+          forgetSavedIdentity(service.uuid.uuidString)
+          if peripheral.state == .poweredOn {
+            peripheral.remove(service)
+            serviceCleanup.completePendingRemoval(of: service)
+            persistServiceCleanup()
+          } else {
+            removeOrDeferService(service)
+          }
+          continue
+        }
         serviceModels.reserve(service.uuid.uuidString)
         let identities = saved[service.uuid.uuid128Str] ?? []
         serviceRegistry.restore(service, identities: identities)
@@ -596,6 +650,38 @@ final class UniversalBlePeripheralPlugin: NSObject, UniversalBlePeripheralChanne
 
   private func identityKey(_ identifier: String) -> String {
     "universal_ble.peripheral.instances." + identifier
+  }
+
+  private func cleanupKey(_ identifier: String) -> String {
+    "universal_ble.peripheral.cleanup." + identifier
+  }
+
+  private func loadPersistedServiceCleanup() {
+    guard let identifier = restorationIdentifier,
+      let persisted = UserDefaults.standard.dictionary(forKey: cleanupKey(identifier))
+    else {
+      serviceCleanup.restorePersisted(
+        .init(resetRequested: false, pendingRemovalUUIDs: []))
+      return
+    }
+    serviceCleanup.restorePersisted(
+      .init(
+        resetRequested: persisted["resetRequested"] as? Bool ?? false,
+        pendingRemovalUUIDs: persisted["pendingRemovalUUIDs"] as? [String] ?? []))
+  }
+
+  private func persistServiceCleanup() {
+    guard let identifier = restorationIdentifier else { return }
+    let snapshot = serviceCleanup.persistedCleanup
+    if snapshot.resetRequested || !snapshot.pendingRemovalUUIDs.isEmpty {
+      UserDefaults.standard.set(
+        [
+          "resetRequested": snapshot.resetRequested,
+          "pendingRemovalUUIDs": snapshot.pendingRemovalUUIDs,
+        ], forKey: cleanupKey(identifier))
+    } else {
+      UserDefaults.standard.removeObject(forKey: cleanupKey(identifier))
+    }
   }
 
   private func savedIdentities() -> [String: [[String: String]]] {
@@ -1083,7 +1169,9 @@ struct PeripheralServiceModels {
 
 /// Tracks native service cleanup that must wait until `CBPeripheralManager`
 /// reports `.poweredOn`, and whether the next power-on must reset the whole
-/// native GATT database before models are re-added.
+/// native GATT database before models are re-added. Pending removals and clear
+/// requests are persisted per restoration identifier so an engine teardown
+/// before `.poweredOn` does not silently drop them.
 struct PeripheralServiceCleanupState {
   enum PowerOnCleanup {
     case none
@@ -1091,31 +1179,72 @@ struct PeripheralServiceCleanupState {
     case resetAll
   }
 
+  struct PersistedCleanup: Equatable {
+    var resetRequested: Bool
+    var pendingRemovalUUIDs: [String]
+  }
+
   private(set) var pendingRemovals = [CBMutableService]()
+  private(set) var pendingRemovalUUIDs = [String]()
   private(set) var needsResetBeforeReadd = false
 
-  mutating func deferRemoval(_ service: CBMutableService) {
+  var persistedCleanup: PersistedCleanup {
+    PersistedCleanup(
+      resetRequested: needsResetBeforeReadd,
+      pendingRemovalUUIDs: pendingRemovalUUIDs)
+  }
+
+  mutating func restorePersisted(_ persisted: PersistedCleanup) {
+    pendingRemovals.removeAll()
+    var seen = Set<String>()
+    pendingRemovalUUIDs = persisted.pendingRemovalUUIDs.compactMap { value in
+      let uuid = CBUUID(string: value).uuid128Str
+      guard seen.insert(uuid).inserted else { return nil }
+      return uuid
+    }
+    needsResetBeforeReadd = persisted.resetRequested
+  }
+
+  mutating func deferRemoval(_ service: CBMutableService, recordRemovalUUID: Bool = true) {
     if !pendingRemovals.contains(where: { $0 === service }) {
       pendingRemovals.append(service)
     }
+    if recordRemovalUUID {
+      let uuid = service.uuid.uuid128Str
+      if !pendingRemovalUUIDs.contains(uuid) {
+        pendingRemovalUUIDs.append(uuid)
+      }
+    }
+  }
+
+  mutating func completePendingRemoval(of service: CBMutableService) {
+    pendingRemovalUUIDs.removeAll { $0 == service.uuid.uuid128Str }
+  }
+
+  func isPendingRemoval(of service: CBMutableService) -> Bool {
+    pendingRemovalUUIDs.contains(service.uuid.uuid128Str)
   }
 
   mutating func discardPendingRemovals() {
     pendingRemovals.removeAll()
+    pendingRemovalUUIDs.removeAll()
   }
 
   mutating func clearWhileReady() {
     pendingRemovals.removeAll()
+    pendingRemovalUUIDs.removeAll()
     needsResetBeforeReadd = false
   }
 
   mutating func requestClearWhileNotReady() {
     pendingRemovals.removeAll()
+    pendingRemovalUUIDs.removeAll()
     needsResetBeforeReadd = true
   }
 
   mutating func adapterLost() {
     pendingRemovals.removeAll()
+    pendingRemovalUUIDs.removeAll()
     needsResetBeforeReadd = true
   }
 
@@ -1123,17 +1252,21 @@ struct PeripheralServiceCleanupState {
     if needsResetBeforeReadd {
       needsResetBeforeReadd = false
       pendingRemovals.removeAll()
+      pendingRemovalUUIDs.removeAll()
       return .resetAll
     }
-    guard !pendingRemovals.isEmpty else { return .none }
     let removals = pendingRemovals
     pendingRemovals.removeAll()
+    pendingRemovalUUIDs.removeAll()
+    guard !removals.isEmpty else { return .none }
     return .removals(removals)
   }
 
   /// Returns true when clearing was requested before CoreBluetooth delivered
   /// restored services. In that case the restored services must not be adopted
-  /// and the pending reset stays scheduled for the next power-on.
+  /// and the pending reset stays scheduled for the next power-on. Pending
+  /// removal UUIDs survive restoration so matching restored services are
+  /// scheduled for removal instead of being adopted.
   mutating func beginRestoration() -> Bool {
     pendingRemovals.removeAll()
     return needsResetBeforeReadd
