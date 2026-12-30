@@ -149,9 +149,100 @@ struct PeripheralReliabilityTests {
     registry.remove(service)
     precondition(registry.characteristic("2A4D", instanceId: "consumerInput") == nil)
     testServiceRegistrationOrder(input: input, output: output)
+    testRestoredServiceDeduplication(input: input, output: output)
+    testServiceCleanupState()
     testWriteRequests()
     testNotificationAcceptance()
     print("Peripheral native reliability checks passed")
+  }
+
+  static func testRestoredServiceDeduplication(
+    input: PeripheralCharacteristic, output: PeripheralCharacteristic
+  ) {
+    let info1 = PeripheralService(uuid: "180A", primary: true, characteristics: []).toCBService()
+    let hid1 = PeripheralService(uuid: "1812", primary: true, characteristics: [input, output])
+      .toCBService()
+    let battery1 = PeripheralService(uuid: "180F", primary: true, characteristics: []).toCBService()
+    let extra = PeripheralService(
+      uuid: "7D2F0002-0000-1000-8000-00805F9B34FB", primary: true, characteristics: []
+    ).toCBService()
+    let info2 = PeripheralService(
+      uuid: "0000180a-0000-1000-8000-00805f9b34fb", primary: true, characteristics: []
+    ).toCBService()
+    let hid2 = PeripheralService(
+      uuid: "00001812-0000-1000-8000-00805f9b34fb", primary: true, characteristics: [input, output]
+    ).toCBService()
+
+    let (kept, duplicates) = PeripheralServiceRegistry.deduplicateRestoredServices([
+      info1, hid1, battery1, extra, info2, hid2,
+    ])
+    precondition(kept.count == 4, "Each unique service UUID must be kept once")
+    precondition(kept[0] === info1 && kept[1] === hid1 && kept[2] === battery1 && kept[3] === extra)
+    precondition(duplicates.count == 2, "Later duplicate copies must be returned for removal")
+    precondition(duplicates[0] === info2 && duplicates[1] === hid2)
+
+    let (subscribedKept, subscribedDuplicates) =
+      PeripheralServiceRegistry.deduplicateRestoredServices(
+        [info1, hid1, battery1, extra, info2, hid2],
+        hasSubscribers: { $0 === info2 })
+    precondition(
+      subscribedKept.count == 4 && subscribedKept[0] === info2
+        && subscribedKept[1] === hid1 && subscribedKept[2] === battery1
+        && subscribedKept[3] === extra,
+      "A subscribed duplicate replaces an unsubscribed copy without changing its publication slot")
+    precondition(
+      subscribedDuplicates.count == 2 && subscribedDuplicates[0] === info1
+        && subscribedDuplicates[1] === hid2)
+
+    let (uniqueKept, uniqueDuplicates) = PeripheralServiceRegistry.deduplicateRestoredServices([
+      info2, hid2, battery1,
+    ])
+    precondition(uniqueKept.count == 3 && uniqueDuplicates.isEmpty)
+  }
+
+  static func testServiceCleanupState() {
+    let first = PeripheralService(uuid: "180A", primary: true, characteristics: []).toCBService()
+    let second = PeripheralService(uuid: "180F", primary: true, characteristics: []).toCBService()
+    var cleanup = PeripheralServiceCleanupState()
+
+    cleanup.deferRemoval(first)
+    cleanup.deferRemoval(first)
+    cleanup.deferRemoval(second)
+    precondition(cleanup.pendingRemovals.count == 2)
+    if case .removals(let removals) = cleanup.takePowerOnCleanup() {
+      precondition(removals.count == 2 && removals[0] === first && removals[1] === second)
+    } else {
+      preconditionFailure("Deferred removals must run in order on the next power-on")
+    }
+    if case .none = cleanup.takePowerOnCleanup() {} else {
+      preconditionFailure("Cleanup must be consumed once")
+    }
+
+    cleanup.requestClearWhileNotReady()
+    precondition(cleanup.beginRestoration(), "Clear before restoration must discard restored services")
+    precondition(cleanup.needsResetBeforeReadd)
+    if case .resetAll = cleanup.takePowerOnCleanup() {} else {
+      preconditionFailure("Restoration must preserve the pending native reset")
+    }
+    precondition(!cleanup.needsResetBeforeReadd)
+
+    cleanup.deferRemoval(first)
+    cleanup.adapterLost()
+    precondition(cleanup.pendingRemovals.isEmpty && cleanup.needsResetBeforeReadd)
+    if case .resetAll = cleanup.takePowerOnCleanup() {} else {
+      preconditionFailure("Adapter loss must reset before re-adding models")
+    }
+
+    cleanup.requestClearWhileNotReady()
+    cleanup.clearWhileReady()
+    precondition(!cleanup.needsResetBeforeReadd)
+    if case .none = cleanup.takePowerOnCleanup() {} else {
+      preconditionFailure("Clearing while ready must not schedule another reset")
+    }
+
+    cleanup.deferRemoval(first)
+    precondition(!cleanup.beginRestoration())
+    precondition(cleanup.pendingRemovals.isEmpty && !cleanup.needsResetBeforeReadd)
   }
 
   static func testServiceRegistrationOrder(

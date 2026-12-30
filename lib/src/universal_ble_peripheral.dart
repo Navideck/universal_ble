@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:universal_ble/src/universal_ble_pigeon/universal_ble_peripheral_pigeon.dart';
 import 'package:universal_ble/src/utils/ble_central_tracker.dart';
@@ -17,6 +19,7 @@ class UniversalBlePeripheral {
     isAddressSupplier: () => _platform.hasAddressDeviceIds,
   );
   static final BleCentralTracker _centralTracker = BleCentralTracker();
+  static final Map<String, Future<void>> _serviceAddTails = {};
   static bool _trackerBound = false;
 
   static void _ensureTrackerBound() {
@@ -39,6 +42,7 @@ class UniversalBlePeripheral {
     _instance?.dispose();
     _instance = instance;
     _trackerBound = false;
+    _serviceAddTails.clear();
     _centralTracker.reset();
     _ensureTrackerBound();
   }
@@ -169,20 +173,42 @@ class UniversalBlePeripheral {
   static Future<void> addService(
     BlePeripheralService service, {
     Duration? timeout,
-  }) =>
-      _bleCommandQueue.queueCommand(
-        () async {
-          await _platform.addService(
-            service.toPeripheralService(),
-            timeout: timeout,
-          );
-          _centralTracker.registerService(
-            service.uuid,
-            service.characteristics.map((c) => c.uuid),
-          );
-        },
-        timeout: timeout,
-      );
+  }) {
+    final serviceId = BleUuidParser.string(service.uuid);
+    final previous = _serviceAddTails[serviceId] ?? Future<void>.value();
+    final completion = Completer<void>();
+    final tail = completion.future;
+    _serviceAddTails[serviceId] = tail;
+
+    Future<void> run() async {
+      try {
+        // Wait for the previous add of this UUID to settle before listening
+        // for the next OnServiceAdded event. Otherwise a cancellation error
+        // from the previous native add can be delivered to this add's listener.
+        await previous;
+        await _bleCommandQueue.queueCommand(
+          () async {
+            await _platform.addService(
+              service.toPeripheralService(),
+              timeout: timeout,
+            );
+            _centralTracker.registerService(
+              service.uuid,
+              service.characteristics.map((c) => c.uuid),
+            );
+          },
+          timeout: timeout,
+        );
+      } finally {
+        completion.complete();
+        if (identical(_serviceAddTails[serviceId], tail)) {
+          _serviceAddTails.remove(serviceId);
+        }
+      }
+    }
+
+    return run();
+  }
 
   static Future<void> removeService(String serviceId) =>
       _bleCommandQueue.queueCommand(

@@ -49,6 +49,7 @@ list(APPEND PLUGIN_SOURCES
   "src/callback_drain.h"
   "src/device_address.h"
   "src/notification_failure_log.h"
+  "src/peripheral_service_lifecycle.h"
   "src/generated/universal_ble.g.cpp"
   "src/generated/universal_ble.g.h"
   "src/pin_entry.cpp"
