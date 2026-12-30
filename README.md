@@ -1398,9 +1398,21 @@ it. Other engines may configure their own identifier before manager creation.
 Restored native services and characteristics are reused. Re-add their matching
 Dart service definitions to bind instance IDs and initial fallback values and
 retain definitions for later adapter recovery. A changed layout must be removed
-before replacement. Install listeners before configuration, then query
-`getSubscribedClients` to reconcile readiness. Explicit force-quit recovery and
-background discoverability are governed by CoreBluetooth and are not guaranteed.
+before replacement. Restored services that the current engine does not re-add
+remain published until explicitly removed. Install listeners before
+configuration, then query `getSubscribedClients` to reconcile readiness.
+Explicit force-quit recovery and background discoverability are governed by
+CoreBluetooth and are not guaranteed.
+
+Tearing down a plugin/`FlutterEngine` is scoped to that engine. With restoration
+configured, deallocation stops advertising and clears transient app-side state
+but leaves published GATT services in the system database so bonded centrals do
+not receive an empty `Service Changed` update. Call
+`UniversalBlePeripheral.clearServices()` before teardown if its services should
+be removed. Without restoration, teardown removes only the services that engine
+published, leaving other engines' services intact. Deferred service removals
+and clear requests are persisted per restoration identifier and applied when the
+next peripheral manager powers on.
 
 Apple notifications remain FIFO while CoreBluetooth applies backpressure.
 Use `await UniversalBlePeripheral.clearPendingNotifications(deviceId)` at an
