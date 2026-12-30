@@ -1862,3 +1862,7 @@ Here are some of the apps leveraging the power of `universal_ble`:
 > 💡 **Built something cool with Universal BLE?**  
 > We'd love to showcase your app here!  
 > Open a pull request and add it to this section.
+
+## Special thanks
+
+Special thanks to [Nordic Semiconductor](https://www.nordicsemi.com/) for sponsoring nRF development boards used in our CI testing.
