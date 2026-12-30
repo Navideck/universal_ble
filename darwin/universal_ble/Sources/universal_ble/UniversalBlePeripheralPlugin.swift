@@ -29,8 +29,7 @@ final class UniversalBlePeripheralPlugin: NSObject, UniversalBlePeripheralChanne
   private var desiredAdvertisement: [String: Any]?
   private var serviceModels = PeripheralServiceModels()
   private var pendingServices = [ObjectIdentifier: (CBMutableService, PeripheralService)]()
-  private var pendingServiceRemovals = [CBMutableService]()
-  private var needsServiceResetBeforeReadd = false
+  private var serviceCleanup = PeripheralServiceCleanupState()
   private var initialValues = [ObjectIdentifier: Data]()
   // Per plugin instance (one per FlutterEngine): the services this peripheral
   // advertises. Tearing one engine down (or clearing its services) must not wipe
@@ -224,23 +223,21 @@ final class UniversalBlePeripheralPlugin: NSObject, UniversalBlePeripheralChanne
   private func removeOrDeferService(_ service: CBMutableService) {
     if let manager = peripheralManager, manager.state == .poweredOn {
       manager.remove(service)
-    } else if !pendingServiceRemovals.contains(where: { $0 === service }) {
-      pendingServiceRemovals.append(service)
+    } else {
+      serviceCleanup.deferRemoval(service)
     }
   }
 
   private func flushPendingServiceCleanup(on peripheral: CBPeripheralManager) {
-    if needsServiceResetBeforeReadd {
-      needsServiceResetBeforeReadd = false
-      pendingServiceRemovals.removeAll()
-      peripheral.removeAllServices()
+    switch serviceCleanup.takePowerOnCleanup() {
+    case .none:
       return
-    }
-    guard !pendingServiceRemovals.isEmpty else { return }
-    let removals = pendingServiceRemovals
-    pendingServiceRemovals.removeAll()
-    for service in removals {
-      peripheral.remove(service)
+    case .resetAll:
+      peripheral.removeAllServices()
+    case .removals(let removals):
+      for service in removals {
+        peripheral.remove(service)
+      }
     }
   }
 
@@ -269,13 +266,13 @@ final class UniversalBlePeripheralPlugin: NSObject, UniversalBlePeripheralChanne
   func clearServices() throws {
     requestGeneration += 1
     for service in serviceRegistry.allServices { invalidateSubscriptions(of: service) }
-    pendingServiceRemovals.removeAll()
+    serviceCleanup.discardPendingRemovals()
     if let manager = peripheralManager {
       if manager.state == .poweredOn {
-        needsServiceResetBeforeReadd = false
+        serviceCleanup.clearWhileReady()
         manager.removeAllServices()
       } else {
-        needsServiceResetBeforeReadd = true
+        serviceCleanup.requestClearWhileNotReady()
       }
     }
     for (_, model) in pendingServices.values {
@@ -477,12 +474,11 @@ final class UniversalBlePeripheralPlugin: NSObject, UniversalBlePeripheralChanne
       // Fail outstanding adds, so their Dart futures cannot outlive the adapter.
       let pending = pendingServices.values.map { $0.1.uuid }
       pendingServices.removeAll()
-      pendingServiceRemovals.removeAll()
       // CoreBluetooth can retain previously published services across some
       // non-poweredOn transitions (for example Bluetooth off/on with state
       // restoration). Clear the native database on the next poweredOn before
       // re-adding serviceModels so duplicates are never published.
-      needsServiceResetBeforeReadd = true
+      serviceCleanup.adapterLost()
       serviceRegistry.clear()
       initialValues.removeAll()
       for uuid in pending {
@@ -566,24 +562,25 @@ final class UniversalBlePeripheralPlugin: NSObject, UniversalBlePeripheralChanne
     cancelNotifications(pendingNotifications.removeAll())
     serviceRegistry.clear()
     clearCentrals()
-    pendingServiceRemovals.removeAll()
-    needsServiceResetBeforeReadd = false
+    let clearRequestedBeforeRestoration = serviceCleanup.beginRestoration()
     let saved = savedIdentities()
     let restoredServices =
       dict[CBPeripheralManagerRestoredStateServicesKey] as? [CBMutableService] ?? []
-    let (keptServices, duplicateServices) =
-      PeripheralServiceRegistry.deduplicateRestoredServices(restoredServices)
-    for duplicate in duplicateServices {
-      removeOrDeferService(duplicate)
-    }
-    for service in keptServices {
-      serviceModels.reserve(service.uuid.uuidString)
-      let identities = saved[service.uuid.uuid128Str] ?? []
-      serviceRegistry.restore(service, identities: identities)
-      for characteristic in service.characteristics ?? [] {
-        // Never restore transient key state from an old process.
-        for central in (characteristic as? CBMutableCharacteristic)?.subscribedCentrals ?? [] {
-          self.peripheralManager(peripheral, central: central, didSubscribeTo: characteristic)
+    if !clearRequestedBeforeRestoration {
+      let (keptServices, duplicateServices) =
+        PeripheralServiceRegistry.deduplicateRestoredServices(restoredServices)
+      for duplicate in duplicateServices {
+        removeOrDeferService(duplicate)
+      }
+      for service in keptServices {
+        serviceModels.reserve(service.uuid.uuidString)
+        let identities = saved[service.uuid.uuid128Str] ?? []
+        serviceRegistry.restore(service, identities: identities)
+        for characteristic in service.characteristics ?? [] {
+          // Never restore transient key state from an old process.
+          for central in (characteristic as? CBMutableCharacteristic)?.subscribedCentrals ?? [] {
+            self.peripheralManager(peripheral, central: central, didSubscribeTo: characteristic)
+          }
         }
       }
     }
@@ -989,23 +986,38 @@ final class PeripheralServiceRegistry {
     }?.instanceId
   }
 
-  /// Deduplicates restored CoreBluetooth services by 128-bit UUID, keeping the
-  /// last service for each UUID and returning any earlier displaced duplicates
-  /// so the plugin can remove them from `CBPeripheralManager` once powered on.
-  static func deduplicateRestoredServices(
-    _ services: [CBMutableService]
-  ) -> (kept: [CBMutableService], duplicates: [CBMutableService]) {
-    var lastIndexByUuid = [String: Int]()
-    for (index, service) in services.enumerated() {
-      lastIndexByUuid[service.uuid.uuid128Str] = index
+  static func serviceHasSubscribers(_ service: CBMutableService) -> Bool {
+    (service.characteristics ?? []).contains { characteristic in
+      guard let mutable = characteristic as? CBMutableCharacteristic else { return false }
+      return !(mutable.subscribedCentrals ?? []).isEmpty
     }
+  }
+
+  /// Deduplicates restored CoreBluetooth services by 128-bit UUID while
+  /// preserving first-seen publication order. When duplicates exist, keeps the
+  /// first copy unless a later copy has active subscribers and the first does
+  /// not. Returns the displaced copies so the plugin can remove them from
+  /// `CBPeripheralManager` once powered on.
+  static func deduplicateRestoredServices(
+    _ services: [CBMutableService],
+    hasSubscribers: (CBMutableService) -> Bool = serviceHasSubscribers
+  ) -> (kept: [CBMutableService], duplicates: [CBMutableService]) {
+    var indexByUuid = [String: Int]()
     var kept = [CBMutableService]()
     var duplicates = [CBMutableService]()
-    for (index, service) in services.enumerated() {
-      if lastIndexByUuid[service.uuid.uuid128Str] == index {
-        kept.append(service)
+    for service in services {
+      let key = service.uuid.uuid128Str
+      if let existingIndex = indexByUuid[key] {
+        let existing = kept[existingIndex]
+        if !hasSubscribers(existing), hasSubscribers(service) {
+          duplicates.append(existing)
+          kept[existingIndex] = service
+        } else {
+          duplicates.append(service)
+        }
       } else {
-        duplicates.append(service)
+        indexByUuid[key] = kept.count
+        kept.append(service)
       }
     }
     return (kept, duplicates)
@@ -1067,4 +1079,63 @@ struct PeripheralServiceModels {
   }
 
   var values: [PeripheralService] { entries.compactMap { $0.model } }
+}
+
+/// Tracks native service cleanup that must wait until `CBPeripheralManager`
+/// reports `.poweredOn`, and whether the next power-on must reset the whole
+/// native GATT database before models are re-added.
+struct PeripheralServiceCleanupState {
+  enum PowerOnCleanup {
+    case none
+    case removals([CBMutableService])
+    case resetAll
+  }
+
+  private(set) var pendingRemovals = [CBMutableService]()
+  private(set) var needsResetBeforeReadd = false
+
+  mutating func deferRemoval(_ service: CBMutableService) {
+    if !pendingRemovals.contains(where: { $0 === service }) {
+      pendingRemovals.append(service)
+    }
+  }
+
+  mutating func discardPendingRemovals() {
+    pendingRemovals.removeAll()
+  }
+
+  mutating func clearWhileReady() {
+    pendingRemovals.removeAll()
+    needsResetBeforeReadd = false
+  }
+
+  mutating func requestClearWhileNotReady() {
+    pendingRemovals.removeAll()
+    needsResetBeforeReadd = true
+  }
+
+  mutating func adapterLost() {
+    pendingRemovals.removeAll()
+    needsResetBeforeReadd = true
+  }
+
+  mutating func takePowerOnCleanup() -> PowerOnCleanup {
+    if needsResetBeforeReadd {
+      needsResetBeforeReadd = false
+      pendingRemovals.removeAll()
+      return .resetAll
+    }
+    guard !pendingRemovals.isEmpty else { return .none }
+    let removals = pendingRemovals
+    pendingRemovals.removeAll()
+    return .removals(removals)
+  }
+
+  /// Returns true when clearing was requested before CoreBluetooth delivered
+  /// restored services. In that case the restored services must not be adopted
+  /// and the pending reset stays scheduled for the next power-on.
+  mutating func beginRestoration() -> Bool {
+    pendingRemovals.removeAll()
+    return needsResetBeforeReadd
+  }
 }

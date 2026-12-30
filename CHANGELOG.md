@@ -1,5 +1,6 @@
-## Unreleased
+## 3.5.3
 * Apple peripheral: prevent duplicate GATT services from accumulating in `CBPeripheralManager` across Bluetooth power cycles and state restoration. `willRestoreState` now deduplicates restored services by UUID and queues displaced duplicates for removal once `.poweredOn`, `removeService`/`clearServices` defer native removal until `.poweredOn` instead of dropping commands while not powered on, and `peripheralManagerDidUpdateState` resets the native GATT database via `removeAllServices()` before re-adding `serviceModels` after leaving `.poweredOn`.
+* Windows peripheral: `removeService` now cancels an in-flight `addService` for the same UUID and prevents the removed service from being published later. Removing a pending service succeeds instead of returning `not-found`, and the pending add reports a `removeService` cancellation error. A replacement `addService` for that UUID waits for the canceled add to settle before listening, so the stale cancellation error cannot fail the replacement.
 
 ## 3.5.2
 * Apple: the first notification a peripheral sends from its CCC enable handler is now delivered. CoreBluetooth could deliver that value before `didUpdateNotificationStateFor`, when `characteristic.isNotifying` was still false, and the plugin dropped it. A value for a characteristic with a pending enable request is now forwarded like one from an active subscription (#422).

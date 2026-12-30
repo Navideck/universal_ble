@@ -20,10 +20,12 @@ void main() {
 
   tearDown(() {
     UniversalBlePeripheralPigeon.instance.dispose();
+    UniversalBlePeripheral.queueType = QueueType.auto;
     debugDefaultTargetPlatformOverride = null;
     for (final method in [
       'UniversalBlePeripheralChannel.clearPendingNotifications',
       'UniversalBlePeripheralChannel.addService',
+      'UniversalBlePeripheralChannel.removeService',
       'UniversalBlePeripheralChannel.setAutoConnect',
       'UniversalBleDarwinPeripheralChannel.configureRestoration',
       'UniversalBleDarwinPeripheralChannel.setDesiredConnectionLatency'
@@ -138,6 +140,44 @@ void main() {
         platform.addService(service), throwsA(isA<PlatformException>()));
     await platform.addService(service);
     expect(attempts, 2);
+  });
+
+  test('same-UUID add waits for the previous canceled add before listening',
+      () async {
+    final platform = UniversalBlePeripheralPigeon.instance;
+    UniversalBlePeripheral.setInstance(platform);
+    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+    UniversalBlePeripheral.queueType = QueueType.none;
+    final added = <String>[];
+    mock('UniversalBlePeripheralChannel.addService', (message) async {
+      final service = (message as List)[0] as PeripheralService;
+      added.add(service.uuid);
+      return <Object?>[null];
+    });
+    mock('UniversalBlePeripheralChannel.removeService', (message) async {
+      return <Object?>[null];
+    });
+    final service = BlePeripheralService(uuid: '1812', characteristics: []);
+
+    final first = UniversalBlePeripheral.addService(service);
+    await pumpEventQueue();
+    expect(added.length, 1);
+
+    await UniversalBlePeripheral.removeService('1812');
+    // Start the replacement before the native add reports its cancellation.
+    final second = UniversalBlePeripheral.addService(service);
+    await pumpEventQueue();
+    expect(added.length, 1,
+        reason: 'The replacement must wait for the canceled add to settle');
+
+    platform.onServiceAdded(service.uuid,
+        'removeService was called while the service was being added');
+    await expectLater(first, throwsA(isA<PlatformException>()));
+    await pumpEventQueue();
+    expect(added.length, 2);
+
+    platform.onServiceAdded(service.uuid, null);
+    await second;
   });
 
   test('setDesiredConnectionLatency forwards on Apple and is a no-op elsewhere',

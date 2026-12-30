@@ -21,6 +21,7 @@
 #include "helper/universal_enum.h"
 #include "helper/utils.h"
 #include "issue_order.h"
+#include "peripheral_service_lifecycle.h"
 #include "ui_thread_handler.h"
 #include "scan_filter_matcher.h"
 #include "scan_result_merge.h"
@@ -490,14 +491,15 @@ private:
   // Advertises manufacturer data without a service (StartAdvertising).
   BluetoothLEAdvertisementPublisher advertisement_publisher_{nullptr};
   event_token advertisement_publisher_status_token_{};
-  // Counts ClearServices calls, so an addService that was still being built
-  // when one came does not publish its service afterwards.
-  uint64_t peripheral_services_cleared_ = 0;
+  // Cancels in-flight service adds when removeService or clearServices runs,
+  // so a service that was still being built cannot publish after its removal.
+  PeripheralServiceLifecycle peripheral_service_lifecycle_;
   std::mutex peripheral_mutex_;
 
   // Peripheral helpers
   void DisposeAdvertisementPublisher();  // Requires peripheral_mutex_.
-  fire_and_forget PeripheralAddServiceAsync(PeripheralService service);
+  fire_and_forget PeripheralAddServiceAsync(
+      PeripheralService service, PeripheralServiceLifecycle::AddToken token);
   fire_and_forget PeripheralReadRequestedAsync(
       GattLocalCharacteristic local_char,
       GattReadRequestedEventArgs args);
