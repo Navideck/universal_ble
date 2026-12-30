@@ -1,3 +1,6 @@
+## Unreleased
+* Apple peripheral: prevent duplicate GATT services from accumulating in `CBPeripheralManager` across Bluetooth power cycles and state restoration. `willRestoreState` now deduplicates restored services by UUID and queues displaced duplicates for removal once `.poweredOn`, `removeService`/`clearServices` defer native removal until `.poweredOn` instead of dropping commands while not powered on, and `peripheralManagerDidUpdateState` resets the native GATT database via `removeAllServices()` before re-adding `serviceModels` after leaving `.poweredOn`.
+
 ## 3.5.2
 * Apple: the first notification a peripheral sends from its CCC enable handler is now delivered. CoreBluetooth could deliver that value before `didUpdateNotificationStateFor`, when `characteristic.isNotifying` was still false, and the plugin dropped it. A value for a characteristic with a pending enable request is now forwarded like one from an active subscription (#422).
 * Linux: the first notification a peripheral sends from its CCC enable handler is now delivered. The `propertiesChanged` listener was attached only after `await startNotify()`, but BlueZ can emit a characteristic's `Value` change before replying to `StartNotify`. The listener is now installed before starting notify and removed if the call fails (#422).

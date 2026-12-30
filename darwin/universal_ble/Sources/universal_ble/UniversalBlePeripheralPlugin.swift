@@ -29,6 +29,8 @@ final class UniversalBlePeripheralPlugin: NSObject, UniversalBlePeripheralChanne
   private var desiredAdvertisement: [String: Any]?
   private var serviceModels = PeripheralServiceModels()
   private var pendingServices = [ObjectIdentifier: (CBMutableService, PeripheralService)]()
+  private var pendingServiceRemovals = [CBMutableService]()
+  private var needsServiceResetBeforeReadd = false
   private var initialValues = [ObjectIdentifier: Data]()
   // Per plugin instance (one per FlutterEngine): the services this peripheral
   // advertises. Tearing one engine down (or clearing its services) must not wipe
@@ -219,6 +221,29 @@ final class UniversalBlePeripheralPlugin: NSObject, UniversalBlePeripheralChanne
     manager.add(cbService)
   }
 
+  private func removeOrDeferService(_ service: CBMutableService) {
+    if let manager = peripheralManager, manager.state == .poweredOn {
+      manager.remove(service)
+    } else if !pendingServiceRemovals.contains(where: { $0 === service }) {
+      pendingServiceRemovals.append(service)
+    }
+  }
+
+  private func flushPendingServiceCleanup(on peripheral: CBPeripheralManager) {
+    if needsServiceResetBeforeReadd {
+      needsServiceResetBeforeReadd = false
+      pendingServiceRemovals.removeAll()
+      peripheral.removeAllServices()
+      return
+    }
+    guard !pendingServiceRemovals.isEmpty else { return }
+    let removals = pendingServiceRemovals
+    pendingServiceRemovals.removeAll()
+    for service in removals {
+      peripheral.remove(service)
+    }
+  }
+
   func removeService(serviceId: String) throws {
     let key = CBUUID(string: serviceId).uuid128Str
     let pending = pendingServices.values.filter { CBUUID(string: $0.1.uuid).uuid128Str == key }
@@ -230,11 +255,11 @@ final class UniversalBlePeripheralPlugin: NSObject, UniversalBlePeripheralChanne
           error: "Service registration cancelled"
         ) { _ in }
       }
-      peripheralManager?.remove(service)
+      removeOrDeferService(service)
     }
     if let service = serviceRegistry.service(serviceId) {
       invalidateSubscriptions(of: service)
-      peripheralManager?.remove(service)
+      removeOrDeferService(service)
       serviceRegistry.remove(service)
     }
     serviceModels.remove(serviceId)
@@ -244,7 +269,15 @@ final class UniversalBlePeripheralPlugin: NSObject, UniversalBlePeripheralChanne
   func clearServices() throws {
     requestGeneration += 1
     for service in serviceRegistry.allServices { invalidateSubscriptions(of: service) }
-    peripheralManager?.removeAllServices()
+    pendingServiceRemovals.removeAll()
+    if let manager = peripheralManager {
+      if manager.state == .poweredOn {
+        needsServiceResetBeforeReadd = false
+        manager.removeAllServices()
+      } else {
+        needsServiceResetBeforeReadd = true
+      }
+    }
     for (_, model) in pendingServices.values {
       emit { [weak self] in
         self?.callbackChannel.onServiceAdded(
@@ -444,6 +477,12 @@ final class UniversalBlePeripheralPlugin: NSObject, UniversalBlePeripheralChanne
       // Fail outstanding adds, so their Dart futures cannot outlive the adapter.
       let pending = pendingServices.values.map { $0.1.uuid }
       pendingServices.removeAll()
+      pendingServiceRemovals.removeAll()
+      // CoreBluetooth can retain previously published services across some
+      // non-poweredOn transitions (for example Bluetooth off/on with state
+      // restoration). Clear the native database on the next poweredOn before
+      // re-adding serviceModels so duplicates are never published.
+      needsServiceResetBeforeReadd = true
       serviceRegistry.clear()
       initialValues.removeAll()
       for uuid in pending {
@@ -461,6 +500,7 @@ final class UniversalBlePeripheralPlugin: NSObject, UniversalBlePeripheralChanne
       }
     } else {
       hasBeenPoweredOn = true
+      flushPendingServiceCleanup(on: peripheral)
       for model in serviceModels.values where serviceRegistry.service(model.uuid) == nil {
         try? addService(service: model)
       }
@@ -526,8 +566,17 @@ final class UniversalBlePeripheralPlugin: NSObject, UniversalBlePeripheralChanne
     cancelNotifications(pendingNotifications.removeAll())
     serviceRegistry.clear()
     clearCentrals()
+    pendingServiceRemovals.removeAll()
+    needsServiceResetBeforeReadd = false
     let saved = savedIdentities()
-    for service in dict[CBPeripheralManagerRestoredStateServicesKey] as? [CBMutableService] ?? [] {
+    let restoredServices =
+      dict[CBPeripheralManagerRestoredStateServicesKey] as? [CBMutableService] ?? []
+    let (keptServices, duplicateServices) =
+      PeripheralServiceRegistry.deduplicateRestoredServices(restoredServices)
+    for duplicate in duplicateServices {
+      removeOrDeferService(duplicate)
+    }
+    for service in keptServices {
       serviceModels.reserve(service.uuid.uuidString)
       let identities = saved[service.uuid.uuid128Str] ?? []
       serviceRegistry.restore(service, identities: identities)
@@ -938,6 +987,28 @@ final class PeripheralServiceRegistry {
     return characteristicsByIdentity.first {
       ObjectIdentifier($0.characteristic) == identifier
     }?.instanceId
+  }
+
+  /// Deduplicates restored CoreBluetooth services by 128-bit UUID, keeping the
+  /// last service for each UUID and returning any earlier displaced duplicates
+  /// so the plugin can remove them from `CBPeripheralManager` once powered on.
+  static func deduplicateRestoredServices(
+    _ services: [CBMutableService]
+  ) -> (kept: [CBMutableService], duplicates: [CBMutableService]) {
+    var lastIndexByUuid = [String: Int]()
+    for (index, service) in services.enumerated() {
+      lastIndexByUuid[service.uuid.uuid128Str] = index
+    }
+    var kept = [CBMutableService]()
+    var duplicates = [CBMutableService]()
+    for (index, service) in services.enumerated() {
+      if lastIndexByUuid[service.uuid.uuid128Str] == index {
+        kept.append(service)
+      } else {
+        duplicates.append(service)
+      }
+    }
+    return (kept, duplicates)
   }
 
   /// Restore the actual CoreBluetooth objects, keeping duplicate UUID identities.
