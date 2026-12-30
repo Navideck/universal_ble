@@ -20,6 +20,10 @@ struct PeripheralReliabilityTests {
     _ = #selector(UniversalBlePeripheralPlugin.peripheralManager(_:didReceiveRead:))
     _ = #selector(UniversalBlePeripheralPlugin.peripheralManager(_:didReceiveWrite:))
     precondition(Int64(19).toCBATTErrorCode() == .unlikelyError)
+    precondition(UniversalBlePeripheralPlugin.shouldRemoveServicesOnDeinit(restorationIdentifier: nil))
+    precondition(
+      !UniversalBlePeripheralPlugin.shouldRemoveServicesOnDeinit(
+        restorationIdentifier: "com.example.peripheral.restoration"))
     for value in ["1812", "00001812-0000-1000-8000-00805F9B34FB",
       "00001812-0000-1000-8000-00805f9b34fb", "180F"]
     {

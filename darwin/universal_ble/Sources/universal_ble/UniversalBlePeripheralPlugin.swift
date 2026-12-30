@@ -103,10 +103,20 @@ final class UniversalBlePeripheralPlugin: NSObject, UniversalBlePeripheralChanne
     if eventsReady { event() } else { bufferedEvents.append(event) }
   }
 
+  /// When CoreBluetooth state restoration is configured, tearing down a
+  /// FlutterEngine must leave published GATT services in `bluetoothd` so bonded
+  /// centrals (such as Android HOGP hosts) do not see `Service Changed` with
+  /// missing services and drop the peripheral from their reconnect accept list.
+  static func shouldRemoveServicesOnDeinit(restorationIdentifier: String?) -> Bool {
+    restorationIdentifier == nil
+  }
+
   deinit {
     cancelNotifications(pendingNotifications.removeAll())
     peripheralManager?.stopAdvertising()
-    peripheralManager?.removeAllServices()
+    if Self.shouldRemoveServicesOnDeinit(restorationIdentifier: restorationIdentifier) {
+      peripheralManager?.removeAllServices()
+    }
     clearCentrals()
   }
 
