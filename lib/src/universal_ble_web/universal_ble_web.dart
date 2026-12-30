@@ -792,7 +792,8 @@ class UniversalBleWeb extends UniversalBlePlatform {
 
   List<RequestFilterBuilder> _getExclusionFilters(ScanFilter? scanFilter) {
     final exclusionFilters = <RequestFilterBuilder>[];
-    for (var exclusionFilter in scanFilter?.exclusionFilters ?? const []) {
+    for (var exclusionFilter
+        in scanFilter?.exclusionFilters ?? const <ExclusionFilter>[]) {
       exclusionFilters.add(
         RequestFilterBuilder(
           services: exclusionFilter.services.isEmpty
