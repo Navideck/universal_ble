@@ -149,9 +149,41 @@ struct PeripheralReliabilityTests {
     registry.remove(service)
     precondition(registry.characteristic("2A4D", instanceId: "consumerInput") == nil)
     testServiceRegistrationOrder(input: input, output: output)
+    testRestoredServiceDeduplication(input: input, output: output)
     testWriteRequests()
     testNotificationAcceptance()
     print("Peripheral native reliability checks passed")
+  }
+
+  static func testRestoredServiceDeduplication(
+    input: PeripheralCharacteristic, output: PeripheralCharacteristic
+  ) {
+    let info1 = PeripheralService(uuid: "180A", primary: true, characteristics: []).toCBService()
+    let hid1 = PeripheralService(uuid: "1812", primary: true, characteristics: [input, output])
+      .toCBService()
+    let battery1 = PeripheralService(uuid: "180F", primary: true, characteristics: []).toCBService()
+    let extra = PeripheralService(
+      uuid: "7D2F0002-0000-1000-8000-00805F9B34FB", primary: true, characteristics: []
+    ).toCBService()
+    let info2 = PeripheralService(
+      uuid: "0000180a-0000-1000-8000-00805f9b34fb", primary: true, characteristics: []
+    ).toCBService()
+    let hid2 = PeripheralService(
+      uuid: "00001812-0000-1000-8000-00805f9b34fb", primary: true, characteristics: [input, output]
+    ).toCBService()
+
+    let (kept, duplicates) = PeripheralServiceRegistry.deduplicateRestoredServices([
+      info1, hid1, battery1, extra, info2, hid2,
+    ])
+    precondition(kept.count == 4, "Each unique service UUID must be kept once")
+    precondition(kept[0] === battery1 && kept[1] === extra && kept[2] === info2 && kept[3] === hid2)
+    precondition(duplicates.count == 2, "Earlier duplicate copies must be returned for removal")
+    precondition(duplicates[0] === info1 && duplicates[1] === hid1)
+
+    let (uniqueKept, uniqueDuplicates) = PeripheralServiceRegistry.deduplicateRestoredServices([
+      info2, hid2, battery1,
+    ])
+    precondition(uniqueKept.count == 3 && uniqueDuplicates.isEmpty)
   }
 
   static func testServiceRegistrationOrder(
