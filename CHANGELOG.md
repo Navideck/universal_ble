@@ -1,4 +1,4 @@
-## Unreleased
+## 3.5.4
 * Apple peripheral: preserve published GATT services during `UniversalBlePeripheralPlugin.deinit` when CoreBluetooth state restoration is configured (`restorationIdentifier != nil`), while removing only the torn-down engine's services when restoration is not configured. Tearing down a `FlutterEngine` no longer removes restored services or another engine's published services, and no longer triggers `Service Changed` with an empty database for bonded centrals.
 * Apple peripheral: persist deferred `removeService`/`clearServices` cleanup per restoration identifier across plugin teardown and apply pending removals to restored services when the next peripheral manager powers on.
 
