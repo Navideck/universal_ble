@@ -149,6 +149,12 @@ Choose `all` (the default) or one group: `baseline`, `windows`,
 `windows_bonding_hil_test.dart`. Existing pairing and bonding cases are also
 included in `connection-discovery`.
 
+On Windows 10 the plugin uses its custom pairing ceremony instead of the
+Windows 11 system prompt, so the bonding suite does not start the prompt
+watcher there. Windows 10 also refuses to pair the same device again shortly
+after unpairing it; the bonding suite shares one bond and should be run once
+per Windows session (reboot or reset the adapter before repeating it).
+
 The job requires the protected default branch and the default-branch copy of
 the workflow file. That is an accident guard, not a security boundary; see
 [Required organization settings](#required-organization-settings) for the two

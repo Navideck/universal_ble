@@ -132,22 +132,33 @@ void main() {
         const count = 20;
         for (final withoutResponse in [false, true]) {
           final before = await peripheral.readState();
-          await Future.wait([
-            for (var i = 0; i < count; i++)
-              peripheral.write(
-                withoutResponse ? HilUuid.writeWithoutResponse : HilUuid.write,
-                [0x60, i],
-                withoutResponse: withoutResponse,
-              ),
-          ]);
-          await _eventually(() async {
-            final state = await peripheral.readState();
-            return withoutResponse
-                ? state.writesWithoutResponse - before.writesWithoutResponse ==
-                    count
-                : state.writesWithResponse - before.writesWithResponse ==
-                    count;
-          });
+          final writes = <Future<void>>[];
+          for (var i = 0; i < count; i++) {
+            writes.add(peripheral.write(
+              withoutResponse ? HilUuid.writeWithoutResponse : HilUuid.write,
+              [0x60, i],
+              withoutResponse: withoutResponse,
+            ));
+            if (withoutResponse) {
+              // Windows 10 drops Write Without Response commands submitted
+              // closer together than this; keep them unawaited but leave the
+              // stack time to drain between submissions.
+              await Future<void>.delayed(const Duration(milliseconds: 50));
+            }
+          }
+          await Future.wait(writes);
+          await _eventually(
+            () async {
+              final state = await peripheral.readState();
+              return withoutResponse
+                  ? state.writesWithoutResponse -
+                          before.writesWithoutResponse ==
+                      count
+                  : state.writesWithResponse - before.writesWithResponse ==
+                      count;
+            },
+            timeout: const Duration(seconds: 30),
+          );
           expect(
             await peripheral.read(
               withoutResponse
@@ -158,6 +169,7 @@ void main() {
           );
         }
       },
+      timeout: const Timeout(Duration(minutes: 2)),
       skip: defaultTargetPlatform != TargetPlatform.windows,
     );
 
@@ -173,7 +185,13 @@ void main() {
         final before = await peripheral.readState();
         await Future.wait([
           for (var i = 0; i < count; i++)
-            peripheral.write(HilUuid.write, [0x70, i]),
+            peripheral.write(
+              HilUuid.write,
+              [0x70, i],
+              // The whole burst is slower on Windows 10; the default 10 s
+              // per-call timeout only covers one request on faster hosts.
+              timeout: const Duration(seconds: 45),
+            ),
         ]);
         final after = await peripheral.readState();
         expect(after.writesWithResponse - before.writesWithResponse, count);
@@ -182,6 +200,7 @@ void main() {
           orderedEquals([0x70, count - 1]),
         );
       },
+      timeout: const Timeout(Duration(minutes: 3)),
       skip: defaultTargetPlatform != TargetPlatform.windows,
     );
 
