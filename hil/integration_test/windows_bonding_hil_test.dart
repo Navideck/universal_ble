@@ -117,24 +117,28 @@ void main() {
       } catch (error) {
         debugPrint('bonding teardown unpair failed: $error');
       }
-      // Deletes the fixture's bond and refuses pairing again. Fixture
-      // commands go over the connection, and unpairing drops it a moment
-      // later, so reconnect after the drop and retry if it comes late.
-      for (var attempt = 1;; attempt++) {
-        await Future<void>.delayed(const Duration(seconds: 2));
-        try {
-          if (await UniversalBle.getConnectionState(peripheral.deviceId) !=
-              BleConnectionState.connected) {
-            await peripheral.reconnect();
+      // Deletes the fixture's bond and refuses pairing again. Unpairing drops
+      // the connection a moment later, so reconnect after the drop and retry
+      // if it comes late. The serial bridge and the prompt watcher are
+      // released even when the reset fails.
+      try {
+        for (var attempt = 1;; attempt++) {
+          await Future<void>.delayed(const Duration(seconds: 2));
+          try {
+            if (await UniversalBle.getConnectionState(peripheral.deviceId) !=
+                BleConnectionState.connected) {
+              await peripheral.reconnect();
+            }
+            await peripheral.reset();
+            break;
+          } on UniversalBleException {
+            if (attempt == 3) rethrow;
           }
-          await peripheral.reset();
-          break;
-        } on UniversalBleException {
-          if (attempt == 3) rethrow;
         }
+      } finally {
+        promptWatcher?.kill();
+        await peripheral.dispose();
       }
-      await peripheral.close();
-      promptWatcher?.kill();
     });
 
     // Each test starts connected, with the fixture's notify subscription off.

@@ -27,12 +27,15 @@ void main() {
       UniversalBle.queueType = QueueType.global;
       if (!setupSucceeded) return;
       setupSucceeded = false;
-      if (await UniversalBle.getConnectionState(peripheral.deviceId) !=
-          BleConnectionState.connected) {
-        await peripheral.reconnect();
+      try {
+        if (await UniversalBle.getConnectionState(peripheral.deviceId) !=
+            BleConnectionState.connected) {
+          await peripheral.reconnect();
+        }
+        await peripheral.reset();
+      } finally {
+        await peripheral.dispose();
       }
-      await peripheral.reset();
-      await peripheral.close();
     });
 
     testWidgets(
@@ -53,6 +56,8 @@ void main() {
 
         for (final enabled in [true, false]) {
           await peripheral.setAuxiliaryService(enabled: enabled);
+          // Discovery reads the service list from the device; the
+          // notification verifies the subscription survives the change.
           await _eventually(
             () async =>
                 (await peripheral.discover()).any(
