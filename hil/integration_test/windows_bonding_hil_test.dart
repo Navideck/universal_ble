@@ -74,7 +74,9 @@ List<int> _utf16le(String text) => [
 /// test. Windows fails a second pairing of the same device after an unpair
 /// in the same session (`DevicePairingResultStatus.Failed`, before any prompt
 /// or contact with the device; the plugin before this branch behaves the
-/// same), so the tests share one bond and run in order.
+/// same), so the tests share one bond and run in order. Pairing happens while
+/// connected, after a read cached a characteristic and a subscription held
+/// one, so post-pair access exercises handle invalidation too.
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
 
@@ -91,6 +93,10 @@ void main() {
       await UniversalBle.requestPermissions();
       peripheral = await HilPeripheral.open();
       await peripheral.command(_setBonding, [1]);
+      // Populate the characteristic cache and hold a subscription before the
+      // pair, so the first post-pair accesses reuse neither stale handle.
+      expect(utf8.decode(await peripheral.read(HilUuid.read)), 'HIL-READ-V1');
+      await peripheral.subscribe(HilUuid.notify);
       // Windows refuses to pair a device again for a while after it was
       // unpaired, also by an earlier run. The refusal comes at once, without
       // a prompt, so retrying is safe.
@@ -106,6 +112,14 @@ void main() {
         }
       }
       paired = true;
+      expect(utf8.decode(await peripheral.read(HilUuid.read)), 'HIL-READ-V1');
+      final received = peripheral.values(HilUuid.notify).first;
+      await peripheral.requestNotification([0x01, 0x01]);
+      expect(
+        await received.timeout(HilPeripheral.operationTimeout),
+        orderedEquals([0x01, 0x01]),
+      );
+      await peripheral.unsubscribe(HilUuid.notify);
     });
 
     tearDownAll(() async {

@@ -233,6 +233,10 @@ These suites test behaviour specific to the Windows plugin.
 | `WIN-BOND-003` | A bonded subscription survives a link the host could not close (control for WIN-BOND-002) |
 | `WIN-BOND-004` | A running scan reports the pairing state and its change, and unpair does not block the platform thread |
 
+The suite pairs while connected, after a read cached a characteristic and a
+subscription held one; the first post-pair read and notification then exercise
+stale-handle invalidation.
+
 ### 3.4. Radio (`windows_radio`, 1 test)
 
 `WIN-RADIO-001` turns the radio off and back on and checks what availability

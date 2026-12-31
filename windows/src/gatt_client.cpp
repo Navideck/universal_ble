@@ -253,14 +253,14 @@ void UniversalBlePlugin::RequestMtu(
   }
 }
 
-// After a service change, each subscription's characteristic is looked up
-// again and its handler moved to the new object; Microsoft specifies Cached
-// here, as Windows refreshes its cache while processing the change. A
+// After a service change or pairing, each subscription's characteristic is
+// looked up again and its handler moved to the new object; Microsoft specifies
+// Cached here, as Windows refreshes its cache while processing the change. A
 // subscription whose characteristic is gone is dropped. One whose lookup
 // fails otherwise, as it can while Windows is still processing the change,
 // keeps its handler and is tried again, a bounded number of times. A refresh
-// overtaken by a later service change leaves the subscriptions to the
-// refresh that change started.
+// overtaken by a later handle invalidation leaves the subscriptions to the
+// refresh that one started.
 //
 // A subscription with a CCCD write in flight is refreshed too: the write
 // reads the subscription's object and handler only once it is done. It is
@@ -351,11 +351,11 @@ fire_and_forget UniversalBlePlugin::RefreshSubscriptionsAsync(
             UniversalBleLogger::LogInfo(
                 "Leaving the subscription to " + key.second +
                 " to its CCCD write in flight; its characteristic is gone "
-                "after a service change");
+                "after a handle change");
           } else if (!added.has_value()) {
             UniversalBleLogger::LogWarning(
                 "Dropping the subscription to " + key.second +
-                " after a service change: " + lookup->error->message());
+                " after a handle change: " + lookup->error->message());
             stale = it->second.characteristic;
             stale_token = it->second.token;
             subscriptions.erase(it);
@@ -376,7 +376,7 @@ fire_and_forget UniversalBlePlugin::RefreshSubscriptionsAsync(
         for (const auto &key : failed) {
           UniversalBleLogger::LogWarning(
               "Keeping the subscription to " + key.second +
-              " after a service change; its characteristic could not be "
+              " after a handle change; its characteristic could not be "
               "looked up again");
         }
         co_return;
@@ -576,8 +576,8 @@ fire_and_forget UniversalBlePlugin::SetNotifiableAsync(
     operation = 0;
   };
 
-  // GattServicesChanged events seen when the request started. A change
-  // while the CCCD write runs may have made its object, or the
+  // Handle invalidations (service changes and pairings) seen when the request
+  // started. One while the CCCD write runs may have made its object, or the
   // subscription's, stale; the subscriptions are refreshed once it is done.
   // They are also refreshed when a refresh left this subscription to the
   // write, however early the change behind that refresh came.
@@ -605,8 +605,9 @@ fire_and_forget UniversalBlePlugin::SetNotifiableAsync(
     connection = live.connection;
     link = live.link;
     turn = TakeIssueTurn(live);
-    // Read before the characteristic is: a service change after this point
-    // may have made the object stale, and is caught once the write is done.
+    // Read before the characteristic is: a handle invalidation after this
+    // point may have made the object stale, and is caught once the write is
+    // done.
     {
       std::lock_guard lock(connections_mutex_);
       services_changes = connection->services_changes;

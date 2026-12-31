@@ -362,7 +362,8 @@ fire_and_forget UniversalBlePlugin::ConnectAsync(
               CharacteristicMap forgotten;
               {
                 // Together, so that whoever read services_changes before
-                // this cannot find an object from before it in the cache.
+                // this cannot find an object from before it in the cache or
+                // in its subscriptions.
                 std::lock_guard lock(connections_mutex_);
                 ++changed->services_changes;
                 forgotten = changed->characteristics.Clear();

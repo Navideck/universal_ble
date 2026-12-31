@@ -95,8 +95,9 @@ struct ConnectionObjects {
 
 // The characteristics looked up for one connection's requests, so a request
 // for a characteristic used before goes out without a lookup. Cleared when
-// Windows reports a service change, the link drops or the connection closes,
-// since an object from before may no longer be valid.
+// Windows reports a service change, pairing changes handle security state, the
+// link drops or the connection closes, since an object from before may no
+// longer be valid.
 //
 // It has its own lock, rather than the plugin's, so that a lookup can fill it
 // without holding the plugin lease.
@@ -180,9 +181,10 @@ struct Connection {
   IssueOrder issue_order;
   // Not guarded by connections_mutex_; see CharacteristicCache.
   CharacteristicCache characteristics;
-  // Counts GattServicesChanged events. A CCCD write that overlapped one
-  // refreshes the subscriptions once it is done, and a subscription refresh
-  // that one overtook stops.
+  // Counts GattServicesChanged events and pairings, both of which leave
+  // characteristic handles from before them stale. A CCCD write that
+  // overlapped one refreshes the subscriptions once it is done, and a
+  // subscription refresh that one overtook stops.
   uint64_t services_changes = 0;
 };
 
@@ -389,6 +391,10 @@ private:
                                const BluetoothLEDevice &sender);
   fire_and_forget RefreshSubscriptionsAsync(
       std::weak_ptr<Connection> connection);
+  // Clears the active connection's characteristic cache and refreshes its
+  // subscriptions after pairing changes handle security state. Call on the
+  // thread pool: the cleared characteristic objects are released there.
+  void InvalidateGattHandles(uint64_t bluetooth_address);
   void CloseConnection(uint64_t bluetooth_address, ConnectionObjects objects,
                        AddressCleanupGate::Reservation reservation);
   static fire_and_forget CloseConnectionAsync(

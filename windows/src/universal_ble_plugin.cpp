@@ -346,6 +346,33 @@ void UniversalBlePlugin::InitializeAsync() {
   }
 }
 
+// Pairing changes the security state of GATT handles on Windows. Keep none
+// that were obtained before the bond: reusing one can leave the request pending
+// until the link closes. Subscriptions hold their own characteristic objects,
+// and a CCCD write already in flight may still cache one, so refresh them too
+// once the cache is cleared. Runs on the thread pool, where the cleared
+// objects are released.
+void UniversalBlePlugin::InvalidateGattHandles(uint64_t bluetooth_address) {
+  std::shared_ptr<Connection> connection;
+  {
+    CharacteristicMap stale;
+    {
+      std::lock_guard lock(connections_mutex_);
+      const auto it = connections_.find(bluetooth_address);
+      if (it != connections_.end()) {
+        connection = it->second;
+        // Together, so a subscription or CCCD write that read
+        // services_changes before this cannot keep a handle from before it.
+        ++connection->services_changes;
+        stale = connection->characteristics.Clear();
+      }
+    }
+  }
+  if (connection) {
+    RefreshSubscriptionsAsync(connection);
+  }
+}
+
 // The plugin lease is released while Windows pairs: that can wait on the user
 // for as long as the dialog is open and must not hold up shutdown.
 //
@@ -382,6 +409,10 @@ fire_and_forget UniversalBlePlugin::PairAsync(
     }
     const auto pairing = device.DeviceInformation().Pairing();
     if (pairing.IsPaired()) {
+      // The device may have been paired outside this call while the
+      // connection held handles from before it.
+      co_await Unleased(plugin, winrt::resume_background());
+      InvalidateGattHandles(bluetooth_address);
       reply(true);
       co_return;
     }
@@ -413,18 +444,7 @@ fire_and_forget UniversalBlePlugin::PairAsync(
     const auto status = pair_result.Status();
     const bool is_paired = status == DevicePairingResultStatus::Paired;
     if (is_paired) {
-      // Pairing changes the security state of GATT handles on Windows. Keep
-      // none that were obtained before the bond: reusing one can leave the
-      // request pending until the link closes. We are on the thread pool here,
-      // so clear the cache (and drop its objects) off the platform thread.
-      CharacteristicMap stale;
-      {
-        std::lock_guard lock(connections_mutex_);
-        const auto it = connections_.find(bluetooth_address);
-        if (it != connections_.end()) {
-          stale = it->second->characteristics.Clear();
-        }
-      }
+      InvalidateGattHandles(bluetooth_address);
     }
     reply(is_paired);
     PostCentralReport(

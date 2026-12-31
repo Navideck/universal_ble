@@ -7,8 +7,8 @@ import 'package:universal_ble/universal_ble.dart';
 import 'package:universal_ble_hil/src/hil_peripheral.dart';
 
 /// Windows GATT client: an operation looks its characteristic up the first
-/// time it uses it and keeps it for the connection, until a service change or
-/// a link loss.
+/// time it uses it and keeps it for the connection, until a service change,
+/// a pairing or a link loss.
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
 
