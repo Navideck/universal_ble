@@ -348,10 +348,13 @@ void UniversalBlePlugin::InitializeAsync() {
 // The plugin lease is released while Windows pairs: that can wait on the user
 // for as long as the dialog is open and must not hold up shutdown.
 //
-// The device is created and released on the thread pool, like every
-// BluetoothLEDevice (see ConnectAsync). Only the pairing request is made on
-// the platform thread: Windows shows its "Pair device?" prompt only to a
-// request from a UI thread, and fails one from the thread pool.
+// The device and pairing objects are created on the platform thread. On
+// Windows 10 the custom pairing ceremony shows the PIN dialog from the
+// PairingRequested handler; the event is delivered to the apartment that
+// created the pairing objects. Creating the device on the thread pool and
+// calling PairAsync from the platform thread afterwards left the handler on
+// the wrong thread and broke the dialog (#410). Only the reply and reporting
+// move to the thread pool once pairing is over.
 fire_and_forget UniversalBlePlugin::PairAsync(
     std::string device_id, bool custom_ceremony,
     std::function<void(ErrorOr<bool> reply)> result) {
@@ -368,9 +371,9 @@ fire_and_forget UniversalBlePlugin::PairAsync(
   try {
     const auto bluetooth_address = str_to_mac_address(device_id);
     const winrt::apartment_context platform_thread;
-    co_await Unleased(plugin, winrt::resume_background());
     const auto device = co_await Unleased(
         plugin, BluetoothLEDevice::FromBluetoothAddressAsync(bluetooth_address));
+    co_await Unleased(plugin, platform_thread);
     if (device == nullptr) {
       reply(create_flutter_error(UniversalBleErrorCode::kDeviceNotFound,
                                   "Unknown deviceId: " + device_id));
@@ -389,7 +392,6 @@ fire_and_forget UniversalBlePlugin::PairAsync(
 
     UniversalBleLogger::LogInfo("PairLog: Trying to pair");
     DevicePairingResult pair_result{nullptr};
-    co_await Unleased(plugin, platform_thread);
     if (custom_ceremony) {
       const auto custom_pairing = pairing.Custom();
       const auto pairing_requested_revoker = custom_pairing.PairingRequested(
