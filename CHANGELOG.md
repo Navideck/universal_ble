@@ -1,5 +1,6 @@
 ## 3.5.6
 * Windows: restore the Windows 10 custom pairing dialog. Pairing created the device and pairing objects on a thread pool thread and only moved the pairing call to the platform thread, so the Windows 10 `PairingRequested` ceremony ran off the platform thread and the PIN dialog no longer worked. The pairing objects are created on the platform thread again, while the plugin lease is still released across awaits.
+* Windows: clear the active connection's cached GATT characteristics after a successful pairing. Reusing a characteristic obtained before pairing could leave post-pair reads and subscriptions pending until the link closed.
 
 ## 3.5.5
 * Web: `requestDevice` and `startScan` no longer throw in debug builds when `ScanFilter.exclusionFilters` contains a manufacturer data filter, and exclusion filters with `services` no longer throw a `NoSuchMethodError` (#428).

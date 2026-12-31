@@ -412,6 +412,20 @@ fire_and_forget UniversalBlePlugin::PairAsync(
 
     const auto status = pair_result.Status();
     const bool is_paired = status == DevicePairingResultStatus::Paired;
+    if (is_paired) {
+      // Pairing changes the security state of GATT handles on Windows. Keep
+      // none that were obtained before the bond: reusing one can leave the
+      // request pending until the link closes. We are on the thread pool here,
+      // so clear the cache (and drop its objects) off the platform thread.
+      CharacteristicMap stale;
+      {
+        std::lock_guard lock(connections_mutex_);
+        const auto it = connections_.find(bluetooth_address);
+        if (it != connections_.end()) {
+          stale = it->second->characteristics.Clear();
+        }
+      }
+    }
     reply(is_paired);
     PostCentralReport(
         [device_id, is_paired, error = device_pairing_result_to_string(status)](
