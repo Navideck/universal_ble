@@ -1,6 +1,8 @@
+## 3.5.6
+* Windows: restore the Windows 10 custom pairing dialog. Pairing created the device and pairing objects on a thread pool thread and only moved the pairing call to the platform thread, so the Windows 10 `PairingRequested` ceremony ran off the platform thread and the PIN dialog no longer worked. The pairing objects are created on the platform thread again, while the plugin lease is still released across awaits.
+
 ## 3.5.5
 * Web: `requestDevice` and `startScan` no longer throw in debug builds when `ScanFilter.exclusionFilters` contains a manufacturer data filter, and exclusion filters with `services` no longer throw a `NoSuchMethodError` (#428).
-* Windows: restore the Windows 10 custom pairing dialog. Pairing created the device and pairing objects on a thread pool thread and only moved the pairing call to the platform thread, so the Windows 10 `PairingRequested` ceremony ran off the platform thread and the PIN dialog no longer worked. The pairing objects are created on the platform thread again, while the plugin lease is still released across awaits.
 
 ## 3.5.4
 * Apple peripheral: preserve published GATT services during `UniversalBlePeripheralPlugin.deinit` when CoreBluetooth state restoration is configured (`restorationIdentifier != nil`), while removing only the torn-down engine's services when restoration is not configured. Tearing down a `FlutterEngine` no longer removes restored services or another engine's published services, and no longer triggers `Service Changed` with an empty database for bonded centrals.

@@ -221,8 +221,9 @@ void UniversalBlePlugin::UnPair(
 // Awaited rather than waited on: a blocking wait here would freeze Flutter's
 // platform thread for as long as Windows takes to unpair.
 //
-// Like every call that creates a BluetoothLEDevice, it runs on the thread
-// pool: the object must not belong to the platform thread (see ConnectAsync).
+// Like ConnectAsync, it runs on the thread pool: the device must not belong to
+// the platform thread (see ConnectAsync). PairAsync is the exception, because
+// its Windows 10 custom pairing ceremony needs the platform thread.
 fire_and_forget UniversalBlePlugin::UnPairAsync(
     std::string device_id,
     std::function<void(std::optional<FlutterError> reply)> result) {
@@ -470,10 +471,11 @@ void UniversalBlePlugin::RadioStateChanged(const Radio &sender,
 // The LE devices connected to Windows, by this app or any other. With
 // `with_services`, only those with one of them in Windows' GATT cache.
 //
-// Like every call that creates a BluetoothLEDevice, it runs on the thread
-// pool (see ConnectAsync), and opens each device by its address, as connect()
-// does. FromIdAsync is documented as needing the UI thread, to ask the user
-// for consent; FromBluetoothAddressAsync has no such requirement.
+// Like ConnectAsync (and unlike PairAsync, whose Windows 10 custom pairing
+// ceremony needs the platform thread), it runs on the thread pool (see
+// ConnectAsync), and opens each device by its address, as connect() does.
+// FromIdAsync is documented as needing the UI thread, to ask the user for
+// consent; FromBluetoothAddressAsync has no such requirement.
 fire_and_forget UniversalBlePlugin::GetSystemDevicesAsync(
     std::vector<std::string> with_services,
     std::function<void(ErrorOr<flutter::EncodableList> reply)> result) {
