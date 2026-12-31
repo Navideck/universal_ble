@@ -196,6 +196,13 @@ final class HilPeripheral {
         throw StateError(
             'HIL_SERIAL_PORT fixture does not match HIL_DEVICE_ID');
       }
+      if (serial != null) {
+        // Wired fixture control works before any link exists. Clear a link
+        // or pending fault left by an earlier case first: resetting only
+        // after reconnect lets a poisoned fixture block discovery and never
+        // reach the reset, failing every test after the first failure.
+        await _resetWiredFixture(serial);
+      }
       final device = serial != null
           ? await _discoverSerialFixture(address)
           : address.isEmpty || kIsWeb
@@ -265,16 +272,44 @@ final class HilPeripheral {
     }
   }
 
-
   Future<void> close() =>
       UniversalBle.disconnect(deviceId, timeout: operationTimeout);
 
   Future<void> dispose() async {
     try {
+      if (_serial != null) {
+        try {
+          // Leave the fixture clean for the next case even when this one
+          // failed mid-scenario with a fault plan still armed.
+          await reset();
+        } catch (_) {
+          // The fixture or bridge may already be gone; close still runs.
+        }
+      }
       await close();
+      if (_serial != null) {
+        // Windows 10 can hold the physical link after the host reports the
+        // disconnect, especially after autoConnect. Have the fixture drop it
+        // so the next case starts from an advertising peripheral instead of
+        // racing a stale link left by this one.
+        try {
+          await _serial.command(const [HilCommand.disconnect, 0, 0]);
+        } catch (_) {
+          // The bridge may already be gone.
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 250));
+      }
     } finally {
       await _serial?.close();
     }
+  }
+
+  static Future<void> _resetWiredFixture(HilSerial serial) async {
+    await serial.command(const [HilCommand.reset]);
+    // The reset keeps an active link. Drop it so the fixture advertises again
+    // and the host starts from a fresh connection.
+    await serial.command(const [HilCommand.disconnect, 0, 0]);
+    await Future<void>.delayed(const Duration(milliseconds: 250));
   }
 
   Future<void> reconnect({
@@ -348,6 +383,7 @@ final class HilPeripheral {
     String characteristic,
     List<int> value, {
     bool withoutResponse = false,
+    Duration? timeout,
   }) =>
       UniversalBle.write(
         deviceId,
@@ -355,7 +391,7 @@ final class HilPeripheral {
         characteristic,
         Uint8List.fromList(value),
         withoutResponse: withoutResponse,
-        timeout: operationTimeout,
+        timeout: timeout ?? operationTimeout,
       );
 
   Future<void> command(int opcode, [List<int> payload = const []]) =>

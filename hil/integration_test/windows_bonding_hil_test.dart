@@ -13,7 +13,8 @@ const _setBonding = 0x19;
 
 /// Answers the Windows "Pair device?" prompt that pair() raises on Windows 11,
 /// so the tests run unattended. Clicks Allow (automation id `ButtonOk`, not
-/// language dependent) only when the prompt names [deviceName].
+/// language dependent) only when the prompt names [deviceName]. Windows 10
+/// uses the plugin's custom pairing ceremony and shows no such dialog.
 const _acceptPairingPrompt = r"""
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
 $A = [System.Windows.Automation.AutomationElement]
@@ -51,6 +52,14 @@ while ($true) {
 }
 """;
 
+/// Windows 11 uses a system pairing dialog; earlier releases use the plugin's
+/// custom ceremony and do not show one.
+bool _hasSystemPairingPrompt() {
+  final match =
+      RegExp(r'10\.0\.(\d+)').firstMatch(Platform.operatingSystemVersion);
+  return match != null && int.parse(match.group(1)!) >= 22000;
+}
+
 Future<Process> _startPromptWatcher() {
   final script =
       "\$DeviceName = '${HilPeripheral.deviceName}'\n$_acceptPairingPrompt";
@@ -84,10 +93,12 @@ void main() {
     var paired = false;
 
     setUpAll(() async {
-      promptWatcher = await _startPromptWatcher();
-      promptWatcher!.stdout
-          .transform(const SystemEncoding().decoder)
-          .listen((line) => debugPrint('pairing prompt: ${line.trim()}'));
+      if (_hasSystemPairingPrompt()) {
+        promptWatcher = await _startPromptWatcher();
+        promptWatcher!.stdout
+            .transform(const SystemEncoding().decoder)
+            .listen((line) => debugPrint('pairing prompt: ${line.trim()}'));
+      }
       await UniversalBle.requestPermissions();
       peripheral = await HilPeripheral.open();
       await peripheral.command(_setBonding, [1]);
